@@ -387,9 +387,10 @@ def _cosine_for_notes(table, query_embedding, notes: list[str]) -> dict[str, flo
     """Best cosine similarity per note, for notes outside the top-N vector hits.
 
     Graph candidates reach vault_similar through the wiki-link graph, not through
-    the vector search, so they arrive carrying no similarity at all. A field the
-    caller is expected to threshold on has to hold a real number for every row,
-    so fetch theirs with one prefiltered vector query.
+    the vector search, so they arrive carrying no similarity at all. Every row
+    reports a real cosine, so fetch theirs with one prefiltered vector query. It
+    is a cosine, not a relevance score: graph-only notes usually score low on it,
+    and their rows say `retrieved_by: ["graph"]`.
     """
     if not notes:
         return {}
@@ -424,7 +425,7 @@ def format_results(results_df, include_excerpt: bool = False) -> list[dict]:
     in `section`, v2 stores the full heading path in `section_path`.
     """
     formatted = []
-    for _, row in results_df.iterrows():
+    for pos, (_, row) in enumerate(results_df.iterrows(), 1):
         entry = {
             "file": _clean(str(row.get("file", ""))),
             "note": _clean(str(row.get("note", ""))),
@@ -434,6 +435,8 @@ def format_results(results_df, include_excerpt: bool = False) -> list[dict]:
             "similarity": round(max(0, 1 - float(row.get("_distance", 0))), 4) if "_distance" in row.index else None,
             "mtime": float(row["mtime"]) if row.get("mtime") is not None else None,
         }
+        if "_distance" in row.index:   # a vector search; its rows come in rank order
+            entry.update(leg_fields(vector_rank=pos))
         if include_excerpt:
             text = str(row.get("text", ""))
             entry["excerpt"] = _clean(text[:EXCERPT_CHARS]) if text else ""
@@ -461,6 +464,8 @@ def format_vault_markdown(results: list[dict], query: str, *,
     if not results:
         return f'No vault notes found for "{query}".'
     lines = [f'# {header}: "{query}" — {len(results)} notes', ""]
+    if _found_off_vector(results):
+        lines[1:1] = [SIM_LEGEND]
     for i, r in enumerate(results, 1):
         meta = []
         sec = r.get("section", "")
@@ -470,6 +475,9 @@ def format_vault_markdown(results: list[dict], query: str, *,
         if folder:
             meta.append(folder)
         meta.append(f"sim {_fmt_sim(r.get('similarity'))}")
+        via = via_token(r)
+        if via:
+            meta.append(via)
         lines.append(f"{i}. [[{r.get('note','')}]] · " + " · ".join(meta))
         tags = r.get("tags", "")
         if tags and tags not in ("", "[]", "nan"):
@@ -544,6 +552,8 @@ def format_textbook_markdown(results: list[dict], query: str, header: str = "tex
     root = textbook_corpus_root() if header == "textbook_search" else ""
     if root:
         lines[1:1] = [f"files are relative to `{root}`"]
+    if _found_off_vector(results):
+        lines[1:1] = [SIM_LEGEND]
     for i, r in enumerate(results, 1):
         loc = []
         ps, pe = r.get("page_start", 0), r.get("page_end", 0)
@@ -554,6 +564,13 @@ def format_textbook_markdown(results: list[dict], query: str, header: str = "tex
         if ps:
             loc.append(f"PDF p.{ps}-{pe}" if pe and pe != ps else f"PDF p.{ps}")
         loc.append(f"sim {_fmt_sim(r.get('similarity'))}")
+        via = via_token(r)
+        if via:
+            loc.append(via)
+        if r.get("rank_before_rerank"):
+            # The rank change, not the raw logit: a cross-encoder score is not
+            # comparable across queries and must not read as a threshold.
+            loc.append(f"reranked from #{r['rank_before_rerank']}")
         sec = r.get("section") or r.get("section_path") or ""
         head = f"{i}. **{r.get('book','')}**"
         if sec:
@@ -773,6 +790,111 @@ LECTURE_TOOL = {
 
 if lecture_enabled():
     TOOLS.append(LECTURE_TOOL)
+
+
+# --- Which retrieval found a row -------------------------------------------------
+# `similarity` is a cosine, and a row only the full-text side (or the link graph)
+# found usually sits far from the query in vector space: its cosine is low by
+# design. So every row also says which leg(s) found it and at what rank, as
+# additive fields: `retrieved_by` (["vector"], ["fts"], ["vector", "fts"],
+# ["graph"], ["vector", "graph"]) and `vector_rank` / `fts_rank` / `graph_rank`
+# (1-based, on that leg's own list, only for the legs present).
+
+_LEGS = ("vector", "fts", "graph")
+_RRF_CLS = None
+
+
+def _rrf_reranker():
+    """LanceDB's RRF reranker, plus each row's rank on the vector and FTS legs.
+
+    RRF scores a row from its position in each leg's list and returns only the
+    fused score, so the ranks are recorded here from the same two lists, in the
+    same order RRF reads them. Columns `_vector_rank` / `_fts_rank` (null when
+    that leg did not return the row). If recording them fails the fused result
+    comes back untouched: the rows then carry no `retrieved_by` rather than the
+    search silently falling back to vector."""
+    global _RRF_CLS
+    if _RRF_CLS is None:
+        import pyarrow as pa
+        from lancedb.rerankers import RRFReranker
+
+        def _ranks(tbl):
+            if tbl is None or tbl.num_rows == 0 or "_rowid" not in tbl.column_names:
+                return {}
+            return {rid: i for i, rid in enumerate(tbl["_rowid"].to_pylist(), 1)}
+
+        class _LegRankRRF(RRFReranker):
+            def rerank_hybrid(self, query, vector_results, fts_results):
+                out = super().rerank_hybrid(query, vector_results, fts_results)
+                try:
+                    vr, fr = _ranks(vector_results), _ranks(fts_results)
+                    ids = out["_rowid"].to_pylist()
+                    out = out.append_column(
+                        "_vector_rank", pa.array([vr.get(i) for i in ids], type=pa.int32()))
+                    out = out.append_column(
+                        "_fts_rank", pa.array([fr.get(i) for i in ids], type=pa.int32()))
+                except Exception:  # noqa: BLE001 -- labels are extra; never lose the search
+                    pass
+                return out
+
+        _RRF_CLS = _LegRankRRF
+    return _RRF_CLS()
+
+
+def _rank_value(row, col):
+    """An int rank from a result row, or None (missing, null, NaN)."""
+    try:
+        v = row.get(col)
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        if v is None or v != v:
+            return None
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def leg_fields(vector_rank=None, fts_rank=None, graph_rank=None) -> dict:
+    """`retrieved_by` plus the rank of each leg that found the row; {} if none."""
+    ranks = {"vector": vector_rank, "fts": fts_rank, "graph": graph_rank}
+    legs = [leg for leg in _LEGS if ranks[leg] is not None]
+    out: dict = {"retrieved_by": legs} if legs else {}
+    for leg in legs:
+        out[f"{leg}_rank"] = int(ranks[leg])
+    return out
+
+
+def _row_leg_fields(row, mode: str, position: int) -> dict:
+    """Leg fields for one LanceDB result row. `position` is the row's 1-based
+    place in a single-leg result list (vector or fts mode)."""
+    if mode == "hybrid":
+        return leg_fields(vector_rank=_rank_value(row, "_vector_rank"),
+                          fts_rank=_rank_value(row, "_fts_rank"))
+    if mode == "fts":
+        return leg_fields(fts_rank=position)
+    return leg_fields(vector_rank=position)
+
+
+def via_token(r: dict) -> str:
+    """'via vector #2 + fts #1' for a result row; '' when it carries no legs."""
+    legs = r.get("retrieved_by") or []
+    parts = []
+    for leg in legs:
+        rank = r.get(f"{leg}_rank")
+        parts.append(f"{leg} #{rank}" if rank else str(leg))
+    return ("via " + " + ".join(parts)) if parts else ""
+
+
+def _found_off_vector(results: list[dict]) -> bool:
+    return any(set(r.get("retrieved_by") or []) - {"vector"} for r in results)
+
+
+# One line above a result list that has full-text or graph rows. Facts only:
+# what the number is and why those rows score low on it.
+SIM_LEGEND = ("sim is the cosine to the query, not a relevance score: rows found by "
+              "full text only (via fts) or through the link graph (via graph) often "
+              "score low on it.")
 
 
 def _row_similarity(row, query_vec=None) -> float:
@@ -1036,11 +1158,10 @@ def _textbook_search_v2_raw(arguments: dict, ctx: dict | None = None,
         if mode == "fts":
             sb = chunks_table.search(fts_text, query_type="fts").limit(fetch_limit)
         elif mode == "hybrid":
-            from lancedb.rerankers import RRFReranker
             sb = (chunks_table.search(query_type="hybrid")
                   .vector(query_embedding).text(fts_text)
                   .distance_type("cosine")
-                  .rerank(RRFReranker()).limit(fetch_limit))
+                  .rerank(_rrf_reranker()).limit(fetch_limit))
         else:
             sb = chunks_table.search(query_embedding).metric("cosine").limit(fetch_limit)
         if where:
@@ -1059,7 +1180,7 @@ def _textbook_search_v2_raw(arguments: dict, ctx: dict | None = None,
 
     # Score: cosine similarity = 1 - distance (since vectors L2-normalized)
     raw_results = []
-    for _, row in df.iterrows():
+    for pos, (_, row) in enumerate(df.iterrows(), 1):
         rec = {
             "id": _clean(str(row.get("id", ""))),
             "parent_id": _clean(str(row.get("parent_id", ""))),
@@ -1078,6 +1199,7 @@ def _textbook_search_v2_raw(arguments: dict, ctx: dict | None = None,
             "has_figure_ref": bool(row.get("has_figure_ref", False)),
             "text": _clean(str(row.get("text", ""))),
             "similarity": _row_similarity(row, query_embedding),
+            **_row_leg_fields(row, retrieval, pos),
         }
         # v3 provenance columns (textbook_indexer_v3.py); absent on a v2 index.
         for k in V3_RESULT_FIELDS:
@@ -1218,7 +1340,8 @@ def _textbook_search_v2_raw(arguments: dict, ctx: dict | None = None,
             "page_end": r["page_end"],
             "text": r["text"][:300],  # legacy 300-char excerpt
             "similarity": r["similarity"],
-            **({k: r[k] for k in ("rerank_score", "rank_before_rerank") if k in r}),
+            **({k: r[k] for k in ("retrieved_by", "vector_rank", "fts_rank",
+                                  "rerank_score", "rank_before_rerank") if k in r}),
             "parent_id": r["parent_id"],
             "parent_text": _clean(truncated_text),
             "parent_truncated": was_truncated,
@@ -1367,10 +1490,9 @@ def _vault_retrieve_v2(query: str, folder: str | None, fetch_n: int,
 
     def _search(mode: str):
         if mode == "hybrid":
-            from lancedb.rerankers import RRFReranker
             sb = (chunks_table.search(query_type="hybrid", fts_columns=VAULT_FTS_COLUMN)
                   .vector(qe).text(query).distance_type("cosine")
-                  .rerank(RRFReranker()).limit(fetch_n))
+                  .rerank(_rrf_reranker()).limit(fetch_n))
         else:
             sb = chunks_table.search(qe).metric("cosine").limit(fetch_n)
         if where:
@@ -1392,7 +1514,7 @@ def _vault_retrieve_v2(query: str, folder: str | None, fetch_n: int,
     formatted = []
     parent_seen: dict[str, int] = {}
     pending: list[tuple[dict, str, str]] = []  # (entry, parent_id, child-text fallback)
-    for _, row in df.iterrows():
+    for pos, (_, row) in enumerate(df.iterrows(), 1):
         pid = str(row.get("parent_id", ""))
         # Same cap the textbook side uses: several children of one parent say
         # the same thing, and each one costs a result slot.
@@ -1408,6 +1530,7 @@ def _vault_retrieve_v2(query: str, folder: str | None, fetch_n: int,
             "similarity": (_row_similarity(row, qe) if hybrid
                            else round(max(0, 1 - float(row.get("_distance", 0))), 4)),
             "mtime": float(row["mtime"]) if row.get("mtime") is not None else None,
+            **_row_leg_fields(row, "hybrid" if hybrid else "vector", pos),
         }
         if hybrid:
             entry["_fused"] = float(row.get("_relevance_score", 0) or 0)
@@ -1639,6 +1762,86 @@ def _vault_search(arguments: dict, ctx: dict | None = None) -> str:
     ))
 
 
+def similar_rows(note_name: str, n: int, table, v_where: str | None = None,
+                 v_scope: str = S.ALL, v_smap: dict | None = None) -> list[dict] | None:
+    """vault_similar's result rows: the note's nearest notes by vector, fused (RRF)
+    with its wiki-link graph neighbours. None when the note is not in the index.
+    Each row says whether the vector list, the graph, or both found it."""
+    # Find the note's first chunk
+    note_rows = table.search().where(f"note = '{_escape_sql(note_name)}'").limit(1).to_pandas()
+    if note_rows.empty:
+        return None
+
+    query_embedding = note_rows.iloc[0]["vector"]
+    cand = max(n * 3, 40)
+    sb = table.search(query_embedding).metric("cosine").limit(cand)
+    if v_where:
+        sb = sb.where(v_where, prefilter=True)
+    results_df = sb.to_pandas()
+    formatted = format_results(results_df, include_excerpt=True)
+
+    # Semantic candidates (note -> dict), preserving order, source note dropped
+    sem, sem_order = {}, []
+    for r in formatted:
+        note = r["note"]
+        if note == note_name or note in sem:
+            continue
+        sem[note] = r
+        sem_order.append(note)
+
+    # Graph candidates via personalized PageRank over the wiki-link graph
+    # (LinearRAG-style) — surfaces multi-hop related notes semantic misses.
+    graph = get_graph()
+    meta = graph.get("metadata", {})
+    adjacency = graph.get("adjacency", {})
+    ppr_order = [nn for nn, _ in related_notes(adjacency, note_name, top_k=cand)] \
+        if note_name in adjacency else []
+    ppr_order = [nn for nn in ppr_order
+                 if S.folder_in_scope(_graph_folder(meta, nn), v_scope, v_smap)]
+    sem_rank = {nn: i for i, nn in enumerate(sem_order, 1)}
+    graph_rank = {nn: i for i, nn in enumerate(ppr_order, 1)}
+    graph_cosine = _cosine_for_notes(
+        table, query_embedding, [nn for nn in ppr_order if nn not in sem]
+    )
+
+    # Reciprocal-rank fusion of graph + semantic rankings
+    RRF_K = 60
+    fused = {}
+    for rank, nn in enumerate(sem_order):
+        fused[nn] = fused.get(nn, 0.0) + 1.0 / (RRF_K + rank)
+    for rank, nn in enumerate(ppr_order):
+        fused[nn] = fused.get(nn, 0.0) + 1.0 / (RRF_K + rank)
+
+    deduped = []
+    for nn in sorted(fused, key=lambda k: fused[k], reverse=True):
+        d = sem.get(nn) or {
+            "note": nn, "file": meta.get(nn, {}).get("file", ""),
+            "folder": meta.get(nn, {}).get("folder", ""), "section": "", "excerpt": "",
+            "similarity": graph_cosine.get(nn, 0.0),
+        }
+        d["fused"] = fused[nn]
+        # Note-level ranks on each list (the fusion above is note-level too).
+        for k in ("retrieved_by", "vector_rank", "graph_rank"):
+            d.pop(k, None)
+        d.update(leg_fields(
+            vector_rank=sem_rank.get(nn),
+            graph_rank=graph_rank.get(nn)))
+        deduped.append(d)
+
+    # Rerank applies path + recency on the fused score, then trim. The
+    # fused score only ranks: it tops out near 0.03, so reporting it as
+    # 'similarity' put a meaningless number in front of the model, and
+    # broke the same field in the plugin's panel (issue #5).
+    deduped = rerank(deduped, rank_key="fused")[:n]
+
+    # Remove internal mtime field from output
+    for r in deduped:
+        r.pop("mtime", None)
+        r.pop("raw_similarity", None)
+
+    return deduped
+
+
 def handle_tool_call(name: str, arguments: dict, context: dict | None = None) -> str:
     """Execute a tool and return the result as text.
 
@@ -1704,69 +1907,9 @@ def handle_tool_call(name: str, arguments: dict, context: dict | None = None) ->
             note_name = arguments["note_name"]
             n = min(arguments.get("n_results", 10), 30)
 
-            # Find the note's first chunk
-            note_rows = table.search().where(f"note = '{_escape_sql(note_name)}'").limit(1).to_pandas()
-            if note_rows.empty:
+            deduped = similar_rows(note_name, n, table, v_where, v_scope, v_smap)
+            if deduped is None:
                 return json.dumps({"error": f"Note '{note_name}' not found in index"})
-
-            query_embedding = note_rows.iloc[0]["vector"]
-            cand = max(n * 3, 40)
-            sb = table.search(query_embedding).metric("cosine").limit(cand)
-            if v_where:
-                sb = sb.where(v_where, prefilter=True)
-            results_df = sb.to_pandas()
-            formatted = format_results(results_df, include_excerpt=True)
-
-            # Semantic candidates (note -> dict), preserving order, source note dropped
-            sem, sem_order = {}, []
-            for r in formatted:
-                note = r["note"]
-                if note == note_name or note in sem:
-                    continue
-                sem[note] = r
-                sem_order.append(note)
-
-            # Graph candidates via personalized PageRank over the wiki-link graph
-            # (LinearRAG-style) — surfaces multi-hop related notes semantic misses.
-            graph = get_graph()
-            meta = graph.get("metadata", {})
-            adjacency = graph.get("adjacency", {})
-            ppr_order = [nn for nn, _ in related_notes(adjacency, note_name, top_k=cand)] \
-                if note_name in adjacency else []
-            ppr_order = [nn for nn in ppr_order
-                         if S.folder_in_scope(_graph_folder(meta, nn), v_scope, v_smap)]
-            graph_cosine = _cosine_for_notes(
-                table, query_embedding, [nn for nn in ppr_order if nn not in sem]
-            )
-
-            # Reciprocal-rank fusion of graph + semantic rankings
-            RRF_K = 60
-            fused = {}
-            for rank, nn in enumerate(sem_order):
-                fused[nn] = fused.get(nn, 0.0) + 1.0 / (RRF_K + rank)
-            for rank, nn in enumerate(ppr_order):
-                fused[nn] = fused.get(nn, 0.0) + 1.0 / (RRF_K + rank)
-
-            deduped = []
-            for nn in sorted(fused, key=lambda k: fused[k], reverse=True):
-                d = sem.get(nn) or {
-                    "note": nn, "file": meta.get(nn, {}).get("file", ""),
-                    "folder": meta.get(nn, {}).get("folder", ""), "section": "", "excerpt": "",
-                    "similarity": graph_cosine.get(nn, 0.0),
-                }
-                d["fused"] = fused[nn]
-                deduped.append(d)
-
-            # Rerank applies path + recency on the fused score, then trim. The
-            # fused score only ranks: it tops out near 0.03, so reporting it as
-            # 'similarity' put a meaningless number in front of the model, and
-            # broke the same field in the plugin's panel (issue #5).
-            deduped = rerank(deduped, rank_key="fused")[:n]
-
-            # Remove internal mtime field from output
-            for r in deduped:
-                r.pop("mtime", None)
-                r.pop("raw_similarity", None)
 
             return _clean(format_vault_markdown(
                 deduped, note_name,

@@ -43,6 +43,7 @@ from graph_builder import load_graph, get_neighbors
 from mcp_server import (
     find_relations_for_notes, handle_tool_call, fetch_textbook_parents,
     vault_v2_active, _vault_retrieve_v2, get_vault_chunks_table,
+    leg_fields, via_token, _found_off_vector,
     _vault_search_raw, _textbook_search_v2_raw, lecture_enabled,
     NoVaultIndex, ScopeRefused, TextbookIndexMissing,
     TOOLS as MCP_TOOLS,
@@ -263,13 +264,14 @@ def _cosine_for_notes(table, query_embedding, notes: list[str]) -> dict[str, flo
     """Best cosine similarity per note, for notes outside the top-N vector hits.
 
     Graph candidates reach /api/similar through the wiki-link graph, not through
-    the vector search, so they arrive carrying no similarity at all. A field the
-    client is expected to threshold on has to hold a real number for every row,
-    so fetch theirs with a prefiltered vector query.
+    the vector search, so they arrive carrying no similarity at all. Every row
+    reports a real cosine, so fetch theirs with a prefiltered vector query. It is
+    a cosine, not a relevance score: graph-only notes usually score low on it,
+    and their rows say `retrieved_by: ["graph"]`.
 
     The query ranks chunks, not notes, so a flat row budget starves whichever
     notes sit furthest away - precisely the graph-only ones this exists for, and
-    they then report 0.0 and fall under every client threshold. Whatever the
+    they then report 0.0 although they have indexed content. Whatever the
     budget cuts is asked for again: each round filters on fewer notes, so the
     stragglers come back within a couple of passes.
     """
@@ -338,7 +340,7 @@ def search(
             search_builder = search_builder.where(f"folder = '{_escape_sql(folder)}'")
         results_df = search_builder.to_pandas()
         raw_rows = []
-        for _, row in results_df.iterrows():
+        for pos, (_, row) in enumerate(results_df.iterrows(), 1):
             raw_rows.append({
                 "file": _clean(str(row.get("file", ""))),
                 "note": _clean(str(row.get("note", ""))),
@@ -347,6 +349,7 @@ def search(
                 "tags": _clean(str(row.get("tags", ""))),
                 "similarity": round(max(0, 1 - float(row.get("_distance", 0))), 4),
                 "mtime": float(row["mtime"]) if row.get("mtime") is not None else None,
+                **leg_fields(vector_rank=pos),
             })
 
     formatted = []
@@ -451,7 +454,7 @@ def search_textbooks(
     results_df = search_builder.to_pandas()
 
     raw_results = []
-    for _, row in results_df.iterrows():
+    for pos, (_, row) in enumerate(results_df.iterrows(), 1):
         b = str(row.get("book", ""))
         raw_sim = max(0, 1 - float(row.get("_distance", 0)))
         boost = _load_exam_boost().get(b, 0) + _recency_boost(b)
@@ -476,6 +479,7 @@ def search_textbooks(
             "text": _clean(str(row.get("text", ""))),
             "raw_similarity": round(raw_sim, 4),
             "similarity": round(boosted, 4),
+            **leg_fields(vector_rank=pos),
         })
     raw_results.sort(key=lambda r: -r["similarity"])
 
@@ -551,6 +555,8 @@ def search_textbooks(
             "page_end": r["page_end"],
             "text": r["text"][:500],  # legacy: 500-char excerpt
             "similarity": r["similarity"],
+            "retrieved_by": r["retrieved_by"],
+            "vector_rank": r["vector_rank"],
             "parent_id": r["parent_id"],
             "parent_text": _clean(truncated_text),
             "parent_truncated": was_truncated,
@@ -661,6 +667,8 @@ def similar(
     for rank, n in enumerate(ppr_order):
         fused[n] = fused.get(n, 0.0) + 1.0 / (RRF_K + rank)
 
+    sem_rank = {n: i for i, n in enumerate(sem_order, 1)}
+    graph_rank = {n: i for i, n in enumerate(ppr_order, 1)}
     formatted = []
     for n in sorted(fused, key=lambda k: fused[k], reverse=True):
         d = sem.get(n) or {
@@ -669,11 +677,14 @@ def similar(
             "similarity": graph_cosine.get(n, 0.0),
         }
         d["fused"] = fused[n]
+        # Which list found the note: the vector neighbours, the wiki-link graph,
+        # or both (note-level ranks, as the fusion above is note-level).
+        d.update(leg_fields(vector_rank=sem_rank.get(n), graph_rank=graph_rank.get(n)))
         formatted.append(d)
 
     # Rerank applies path + recency on top of the fused score, then trim. The
     # fused score only ranks: it tops out near 0.03, so reporting it as
-    # 'similarity' made every client threshold reject the whole list (issue #5).
+    # 'similarity' put a meaningless number in every row (issue #5).
     formatted = rerank(formatted, rank_key="fused")[:n_results]
     for r in formatted:
         r.pop("mtime", None)
@@ -956,7 +967,8 @@ def _passage_block(icon: str, r: dict) -> str:
     """One textbook/lecture passage. The header line is a parse contract (eval
     harness, _extract_note_names); the page line carries the real pages."""
     sec = r.get("section_path") or r.get("section") or ""
-    head = f"【{icon} {r.get('book', '')} › {r.get('file', '')} › {sec}】(sim={r.get('similarity', 0):.2f})"
+    head = (f"【{icon} {r.get('book', '')} › {r.get('file', '')} › {sec}】(sim={r.get('similarity', 0):.2f})"
+            + _ctx_suffix(r))
     loc = []
     ps, pe = r.get("page_start") or 0, r.get("page_end") or 0
     if ps:
@@ -968,10 +980,28 @@ def _passage_block(icon: str, r: dict) -> str:
     return "\n".join([head] + ([" · ".join(loc)] if loc else []) + [body])
 
 
+def _ctx_suffix(r: dict) -> str:
+    """' via fts #1 · reranked from #7' after a context header's (sim=…); '' when
+    the row carries neither. Appended, so the header still opens the same way."""
+    bits = [via_token(r)]
+    if r.get("rank_before_rerank"):
+        bits.append(f"reranked from #{r['rank_before_rerank']}")
+    bits = [b for b in bits if b]
+    return (" " + " · ".join(bits)) if bits else ""
+
+
+# Said once, above the passages, when some of them were found off the vector side.
+CHAT_SIM_LEGEND = ("（sim 是與問題的 cosine，不是相關性分數；標 via fts 的段落是全文關鍵字撈到的，"
+                   "cosine 常偏低。）")
+
+
 def format_chat_context(res: dict) -> str:
     parts = []
+    if _found_off_vector([r for k in ("vault", "textbook", "lecture") for r in res.get(k) or []]):
+        parts.append(CHAT_SIM_LEGEND)
     if res.get("vault"):
-        blocks = [f"【{r['note']} › {r.get('section', '')}】(sim={r.get('similarity', 0):.2f})\n"
+        blocks = [f"【{r['note']} › {r.get('section', '')}】(sim={r.get('similarity', 0):.2f})"
+                  f"{_ctx_suffix(r)}\n"
                   f"{r.get('excerpt', '')}" for r in res["vault"]]
         parts.append("以下是 vault 中與問題相關的筆記內容：\n\n" + "\n\n---\n\n".join(blocks))
     if res.get("textbook"):

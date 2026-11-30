@@ -35,3 +35,7 @@ jobs:
 
       - name: Scope rules (pure part)
         run: python server/tests/test_scope.py
+
+      # The plugin's result grouping, rendered against a stand-in for Obsidian.
+      - name: Plugin render tests
+        run: node --test plugin/tests/render.test.js

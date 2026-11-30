@@ -33,6 +33,10 @@ const I18N = {
     error: (msg) => `Error: ${msg}`,
     groupPrimary: (n) => `Primary matches (${n})`,
     groupSecondary: (n) => `Other matches (${n})`,
+    groupFullText: (n) => `Full-text matches (${n})`,
+    groupLinked: (n) => `Linked notes (${n})`,
+    badgeFullText: "full text",
+    badgeLinked: "link",
     noThreshold: "No results with similarity ≥ 0.50",
     fileNotFound: "File not found",
     pauseTitle: "Pause auto-update",
@@ -105,6 +109,10 @@ const I18N = {
     error: (msg) => `錯誤：${msg}`,
     groupPrimary: (n) => `主要相關 (${n})`,
     groupSecondary: (n) => `其他相關 (${n})`,
+    groupFullText: (n) => `全文命中 (${n})`,
+    groupLinked: (n) => `連結筆記 (${n})`,
+    badgeFullText: "全文",
+    badgeLinked: "連結",
     noThreshold: "找不到 similarity ≥ 0.50 的結果",
     fileNotFound: "找不到檔案",
     pauseTitle: "暫停自動更新",
@@ -219,6 +227,91 @@ function extractSection(content, sectionName) {
 /**
  * Build headers object for API requests, always including API key if set.
  */
+// --- Result grouping ---
+// `similarity` is a cosine. A row the server found by full text (an exact drug
+// name, a dose) or through the wiki-link graph sits far from the query in vector
+// space, so its cosine is low by design: the 0.5 / 0.7 cut-offs below only make
+// sense for rows the vector search found. The server says which retrieval found
+// each row in `retrieved_by` (["vector"], ["fts"], ["vector", "fts"], ["graph"],
+// ["vector", "graph"]); a row without it (an older server) is treated as vector.
+const SIM_PRIMARY = 0.7;
+const SIM_SECONDARY = 0.5;
+
+function retrievedBy(r) {
+  return Array.isArray(r.retrieved_by) && r.retrieved_by.length ? r.retrieved_by : ["vector"];
+}
+
+function isTextHit(r) {
+  return retrievedBy(r).includes("fts");
+}
+
+// Graph-found with some indexed content. A note with nothing indexed (an
+// attachment, an empty stub) reports 0.00 and stays hidden, as before.
+function isLinkedHit(r) {
+  return retrievedBy(r).includes("graph") && (r.similarity || 0) > 0;
+}
+
+function simOf(r) {
+  return typeof r.similarity === "number" ? r.similarity : 0;
+}
+
+// Cosine groups for every row as before; a row the cosine would hide is kept
+// in its own group when full text or the link graph found it.
+function groupResults(results) {
+  const g = { primary: [], secondary: [], textHits: [], linked: [] };
+  for (const r of results || []) {
+    const s = simOf(r);
+    if (s >= SIM_PRIMARY) g.primary.push(r);
+    else if (s >= SIM_SECONDARY) g.secondary.push(r);
+    else if (isTextHit(r)) g.textHits.push(r);
+    else if (isLinkedHit(r)) g.linked.push(r);
+  }
+  return g;
+}
+
+// Rows the chat context picker lists, and which start ticked: as before for
+// vector rows; a full-text hit below the cut-off is listed, unticked.
+function pickerRows(results) {
+  return (results || [])
+    .filter((r) => simOf(r) >= SIM_SECONDARY || isTextHit(r) || isLinkedHit(r))
+    .map((r) => ({ r, checked: simOf(r) >= SIM_PRIMARY }));
+}
+
+// Badge text for a row found off the vector side ("" for a vector-only row).
+function sourceBadge(r) {
+  const legs = retrievedBy(r);
+  if (legs.includes("fts")) return t("badgeFullText");
+  if (legs.includes("graph")) return t("badgeLinked");
+  return "";
+}
+
+function renderGroups(view, results, emptyFn) {
+  const g = groupResults(results);
+  const sections = [
+    [g.primary, "groupPrimary"], [g.secondary, "groupSecondary"],
+    [g.textHits, "groupFullText"], [g.linked, "groupLinked"],
+  ];
+  let shown = 0;
+  for (const [rows, key] of sections) {
+    if (!rows.length) continue;
+    view.resultsEl.createDiv({ cls: "vault-search-group-heading", text: t(key, rows.length) });
+    rows.forEach((r) => view.renderOneResult(r));
+    shown += rows.length;
+  }
+  if (shown === 0) emptyFn();
+}
+
+function renderMeta(el, r) {
+  const meta = el.createDiv({ cls: "vault-search-meta" });
+  meta.createSpan({ cls: "vault-search-sim", text: simOf(r).toFixed(2) });
+  const badge = sourceBadge(r);
+  if (badge) meta.createSpan({ cls: "vault-search-badge", text: badge });
+  if (r.folder) {
+    meta.createSpan({ text: r.folder });
+  }
+  return meta;
+}
+
 function apiHeaders(plugin, extra = {}) {
   const headers = { ...extra };
   if (plugin.settings.apiKey) {
@@ -309,22 +402,7 @@ class VaultSearchView extends ItemView {
   renderResults(results) {
     this.resultsEl.empty();
 
-    const primary = results.filter((r) => r.similarity >= 0.7);
-    const secondary = results.filter((r) => r.similarity >= 0.5 && r.similarity < 0.7);
-
-    if (primary.length > 0) {
-      this.resultsEl.createDiv({ cls: "vault-search-group-heading", text: t("groupPrimary", primary.length) });
-      primary.forEach((r) => this.renderOneResult(r));
-    }
-
-    if (secondary.length > 0) {
-      this.resultsEl.createDiv({ cls: "vault-search-group-heading", text: t("groupSecondary", secondary.length) });
-      secondary.forEach((r) => this.renderOneResult(r));
-    }
-
-    if (primary.length === 0 && secondary.length === 0) {
-      this.showStatus(t("noThreshold"));
-    }
+    renderGroups(this, results, () => this.showStatus(t("noThreshold")));
   }
 
   renderOneResult(r) {
@@ -337,11 +415,7 @@ class VaultSearchView extends ItemView {
       headerRow.createSpan({ cls: "vault-search-section", text: `› ${r.section}` });
     }
 
-    const meta = el.createDiv({ cls: "vault-search-meta" });
-    meta.createSpan({ cls: "vault-search-sim", text: r.similarity.toFixed(2) });
-    if (r.folder) {
-      meta.createSpan({ text: r.folder });
-    }
+    renderMeta(el, r);
 
     const previewEl = el.createDiv({ cls: "vault-search-preview" });
     previewEl.style.display = "none";
@@ -649,22 +723,8 @@ class VaultContextView extends ItemView {
   renderResults(results) {
     this.resultsEl.empty();
 
-    const primary = results.filter((r) => r.similarity >= 0.7);
-    const secondary = results.filter((r) => r.similarity >= 0.5 && r.similarity < 0.7);
-
-    if (primary.length > 0) {
-      this.resultsEl.createDiv({ cls: "vault-search-group-heading", text: t("groupPrimary", primary.length) });
-      primary.forEach((r) => this.renderOneResult(r));
-    }
-
-    if (secondary.length > 0) {
-      this.resultsEl.createDiv({ cls: "vault-search-group-heading", text: t("groupSecondary", secondary.length) });
-      secondary.forEach((r) => this.renderOneResult(r));
-    }
-
-    if (primary.length === 0 && secondary.length === 0) {
-      this.resultsEl.createDiv({ cls: "vault-search-status", text: t("noThreshold") });
-    }
+    renderGroups(this, results, () =>
+      this.resultsEl.createDiv({ cls: "vault-search-status", text: t("noThreshold") }));
   }
 
   renderOneResult(r) {
@@ -677,11 +737,7 @@ class VaultContextView extends ItemView {
       headerRow.createSpan({ cls: "vault-search-section", text: `› ${r.section}` });
     }
 
-    const meta = el.createDiv({ cls: "vault-search-meta" });
-    meta.createSpan({ cls: "vault-search-sim", text: r.similarity.toFixed(2) });
-    if (r.folder) {
-      meta.createSpan({ text: r.folder });
-    }
+    renderMeta(el, r);
 
     const previewEl = el.createDiv({ cls: "vault-search-preview" });
     previewEl.style.display = "none";
@@ -1347,10 +1403,9 @@ class VaultChatView extends ItemView {
 
       this.selectedNotes.clear();
 
-      data.results
-        .filter((r) => r.similarity >= 0.5)
-        .forEach((r) => {
-          const isHighSim = r.similarity >= 0.7;
+      pickerRows(data.results)
+        .forEach(({ r, checked }) => {
+          const isHighSim = checked;
           this.selectedNotes.set(r.note, { ...r, selected: isHighSim });
 
           const row = listEl.createDiv({ cls: "vault-chat-picker-row" });
@@ -1369,7 +1424,9 @@ class VaultChatView extends ItemView {
           if (r.section) {
             label.createSpan({ cls: "vault-chat-picker-section", text: ` › ${r.section}` });
           }
-          label.createSpan({ cls: "vault-chat-picker-sim", text: ` ${r.similarity.toFixed(2)}` });
+          label.createSpan({ cls: "vault-chat-picker-sim", text: ` ${simOf(r).toFixed(2)}` });
+          const badge = sourceBadge(r);
+          if (badge) label.createSpan({ cls: "vault-search-badge", text: badge });
         });
     } catch (e) {
       this.contextPickerEl.setText(t("searchFailed"));
@@ -1999,3 +2056,7 @@ class VaultSearchPlugin extends Plugin {
 }
 
 module.exports = VaultSearchPlugin;
+// For plugin/tests (Obsidian only reads the default export).
+module.exports._internals = {
+  groupResults, pickerRows, sourceBadge, VaultSearchView, VaultContextView, VaultChatView,
+};

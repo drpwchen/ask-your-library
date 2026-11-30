@@ -74,6 +74,20 @@ _SIM = re.compile(r"^sim ([0-9.]+|\?)$")
 _PAGES = re.compile(r"^p\.(\d+)(?:-(\d+))?$")
 _PDF_PAGES = re.compile(r"^PDF p\.(\d+)(?:-(\d+))?$")
 _PRINTED = re.compile(r"^p\.\S+$")
+# v3.4+: tokens after the sim -- "via fts #1", "via vector #2 + fts #1", "reranked from #7".
+_VIA = re.compile(r"^via (.+)$")
+_RERANKED = re.compile(r"^reranked from #\d+$")
+
+
+def _pop_tags(meta: list[str]) -> str | None:
+    """Strip the trailing retrieval tags off a result line's ` · ` parts; return
+    the `via` value (None on an older server's output, which has none)."""
+    via = None
+    while meta and (_VIA.match(meta[-1]) or _RERANKED.match(meta[-1])):
+        m = _VIA.match(meta.pop())
+        if m:
+            via = m.group(1)
+    return via
 
 
 def parse_vault_markdown(md: str, corpus: str = "vault") -> list[dict]:
@@ -82,6 +96,7 @@ def parse_vault_markdown(md: str, corpus: str = "vault") -> list[dict]:
         m = _VAULT_LINE.match(line)
         if m:
             meta = [p for p in (m.group(3) or "").split(" · ") if p]
+            via = _pop_tags(meta)
             sim = None
             if meta and _SIM.match(meta[-1]):
                 s = _SIM.match(meta.pop()).group(1)
@@ -89,6 +104,8 @@ def parse_vault_markdown(md: str, corpus: str = "vault") -> list[dict]:
             folder = meta.pop() if meta else ""
             out.append({"corpus": corpus, "rank": int(m.group(1)), "note": m.group(2),
                         "folder": folder, "section": " · ".join(meta), "sim": sim, "text": ""})
+            if via:
+                out[-1]["via"] = via
             continue
         if not out:
             continue
@@ -112,6 +129,7 @@ def parse_textbook_markdown(md: str, corpus: str = "textbook") -> list[dict]:
         nxt = lines[i + 1] if i + 1 < len(lines) else ""
         if m and nxt.startswith("   (") and nxt.rstrip().endswith(")"):
             meta = [p for p in (m.group(3) or "").split(" · ") if p]
+            via = _pop_tags(meta)
             sim, ps, pe = None, 0, 0
             if meta and _SIM.match(meta[-1]):
                 s = _SIM.match(meta.pop()).group(1)
@@ -134,6 +152,8 @@ def parse_textbook_markdown(md: str, corpus: str = "textbook") -> list[dict]:
                     "page_start": ps, "page_end": pe, "sim": sim, "text": ""}
             if printed:
                 item["printed_pages"] = printed
+            if via:
+                item["via"] = via
             out.append(item)
             i += 2
             continue
@@ -145,9 +165,15 @@ def parse_textbook_markdown(md: str, corpus: str = "textbook") -> list[dict]:
     return out
 
 
-_CTX_VAULT = re.compile(r"^【(?!📖)(.+?) › (.*?)】\(sim=([0-9.]+)\)$")
-_CTX_TB = re.compile(r"^【📖 (.+?) › (.+?) › (.*?)】\(sim=([0-9.]+)\)$")
-_CTX_LEC = re.compile(r"^【🎤 (.+?) › (.+?) › (.*?)】\(sim=([0-9.]+)\)$")
+# v3.4+ may append " via fts #1 · reranked from #7" after the (sim=…).
+_CTX_TAIL = r"\(sim=([0-9.]+)\)(?: (.*))?$"
+_CTX_VAULT = re.compile(r"^【(?!📖)(.+?) › (.*?)】" + _CTX_TAIL)
+_CTX_TB = re.compile(r"^【📖 (.+?) › (.+?) › (.*?)】" + _CTX_TAIL)
+_CTX_LEC = re.compile(r"^【🎤 (.+?) › (.+?) › (.*?)】" + _CTX_TAIL)
+
+
+def _ctx_via(tail: str | None) -> str | None:
+    return _pop_tags([p for p in (tail or "").split(" · ") if p])
 _CTX_PAGE = re.compile(r"^\[p\.(\d+)(?:-(\d+))?\]")
 
 
@@ -158,6 +184,7 @@ def parse_chat_context(ctx: str) -> list[dict]:
       【note › section】(sim=0.71)                vault
       【📖 book › file › section】(sim=0.71)      textbook
       【🎤 course › file › section】(sim=0.71)    lecture
+    optionally followed by " via fts #1" / " · reranked from #7" (kept as `via`).
     Textbook bodies may open with "[p.N]" page tags; those give the pages.
     """
     out: list[dict] = []
@@ -172,12 +199,18 @@ def parse_chat_context(ctx: str) -> list[dict]:
             cur = {"corpus": corpus, "rank": ranks[corpus], "book": m.group(1),
                    "file": m.group(2), "section": m.group(3), "sim": float(m.group(4)),
                    "page_start": 0, "page_end": 0, "text": ""}
+            via = _ctx_via(m.group(5))
+            if via:
+                cur["via"] = via
             out.append(cur)
             continue
         if mv:
             ranks["vault"] += 1
             cur = {"corpus": "vault", "rank": ranks["vault"], "note": mv.group(1),
                    "section": mv.group(2), "folder": "", "sim": float(mv.group(3)), "text": ""}
+            via = _ctx_via(mv.group(4))
+            if via:
+                cur["via"] = via
             out.append(cur)
             continue
         if cur is None or line.strip() == "---":

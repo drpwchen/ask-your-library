@@ -197,6 +197,18 @@ Everything is driven by environment variables (see **`env.example`** for the ful
 | `VAULT_SEARCH_PATH_WEIGHTS` | `{}` | Boost/demote folders in ranking. |
 | `VAULT_SEARCH_EXCLUDE_PATTERNS` | *(none)* | Hide derivative notes (drafts, scratch) from search by default. |
 
+### Reading the scores: `similarity`, `rerank_score`, `retrieved_by`
+
+Each result row can carry three kinds of number. They answer different questions, and none of them is a relevance threshold.
+
+| Field | What it is | Use it for | Not for |
+|---|---|---|---|
+| `similarity` | Cosine between the query and the row's embedding. On vault results it is multiplied by the folder and recency weights. | Seeing how close in meaning a row is; ordering a vector-only list. | Deciding "nothing relevant was found". Rows found by full text only (an exact drug name, a dose, an abbreviation) or through the wiki-link graph usually have a low cosine, by design. |
+| `rerank_score` | The cross-encoder's raw logit, before the source prior is added (the order uses logit + prior). Textbook search only, and only when the GPU reranker ran: absent when the GPU is busy or there is none. | Ordering within one query. | Comparing queries, or a cut-off: the same logit means different things for different queries. |
+| `retrieved_by`, `vector_rank`, `fts_rank`, `graph_rank` | Which retrieval found the row (`vector`, `fts` = full text / BM25, `graph` = wiki links; a row both legs found lists both) and its 1-based rank on each. Hybrid search ranks chunks on each leg before dedup; `/api/similar` and `vault_similar` rank notes. | Telling an exact-term hit from a weak vector match: keep `fts` and `graph` rows even when their cosine is low. | — |
+
+The server drops no row by score; whether anything relevant was found is left to whoever reads the results (the model, or you). The Obsidian plugin's 0.5 / 0.7 cosine groups apply to rows the vector search found; full-text hits and linked notes with content get their own groups and a badge. In the Markdown the MCP tools return, each row ends with its source (`via fts #1`, `via vector #2 + fts #1`) and a reranked textbook row with `reranked from #7`; the logit itself stays out of what the model reads.
+
 ---
 
 ## Add a corpus (textbooks, guidelines, lectures)

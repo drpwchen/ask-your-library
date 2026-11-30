@@ -121,8 +121,8 @@ def rerank(
             and graph rankings. When given, results are ordered by that score
             under the same weights and the field is consumed, while 'similarity'
             goes on reporting the weighted similarity it was given. An RRF score
-            is not a similarity — it is bounded by 2/RRF_K, about 0.03 — so a
-            client thresholding on 'similarity' must never receive one.
+            is not a similarity — it is bounded by 2/RRF_K, about 0.03 — so it
+            never goes into 'similarity', which stays a (weighted) cosine.
 
     Returns:
         Results sorted by adjusted similarity descending, or by the weighted

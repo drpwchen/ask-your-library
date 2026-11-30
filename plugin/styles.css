@@ -88,6 +88,15 @@
   color: var(--text-accent);
 }
 
+/* "full text" / "link": a row found off the vector side, whose cosine is low by design */
+.vault-search-badge {
+  padding: 0 4px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 3px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
 .vault-search-status {
   padding: 16px;
   text-align: center;

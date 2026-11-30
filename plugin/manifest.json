@@ -1,7 +1,7 @@
 {
   "id": "vault-search-plugin",
   "name": "Vault Semantic Search",
-  "version": "2.5.1",
+  "version": "2.6.0",
   "minAppVersion": "1.0.0",
   "description": "ask-your-library: local-first semantic search + AI chat over your vault (LanceDB + Ollama).",
   "author": "P.W. Chen",

@@ -5,8 +5,61 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Versions before 2.6.0 were not tagged. `plugin/manifest.json` carries the Obsidian
-plugin's own version (2.5.1) and moves only when something inside `plugin/` changes,
+plugin's own version (2.6.0) and moves only when something inside `plugin/` changes,
 so it deliberately does not track these tags.
+
+## [3.4.0] — 2026-11-30 — Every result says which retrieval found it; `similarity` is a cosine, not a relevance threshold
+
+In hybrid search, a row only the full-text side found (an exact drug name, a dose, an
+abbreviation) usually sits far from the query in vector space, so its cosine is low by design.
+Anything that cut on `similarity` dropped exactly those rows. Results now say where they came
+from, and the docs stop suggesting `similarity` as a cut-off.
+
+### Added
+- **`retrieved_by` on every result row** — `["vector"]`, `["fts"]`, `["vector", "fts"]`,
+  `["graph"]` or `["vector", "graph"]` — plus `vector_rank` / `fts_rank` / `graph_rank`
+  (1-based rank on that leg, present only for the legs that found the row). Hybrid textbook,
+  lecture and vault search record the ranks inside the RRF step from the two lists it fuses;
+  `/api/similar` and `vault_similar` mark graph-found notes; `/api/search` and
+  `/api/search-textbooks` (vector only) say `["vector"]`. If a hybrid search falls back to
+  vector, its rows say `["vector"]`.
+- **The model sees the source too.** MCP `vault_search` / `vault_similar` / `textbook_search` /
+  `lecture_search` Markdown ends each row with `via fts #1`, `via vector #2 + fts #1` or
+  `via graph #3`; a reranked textbook row adds `reranked from #7` (the rank change, not the
+  logit). The chat context does the same after each `(sim=…)`. A result list with full-text or
+  graph rows opens with one line saying `sim` is a cosine and such rows score low on it.
+- README (EN and zh-TW): "Reading the scores" — what `similarity`, `rerank_score` and
+  `retrieved_by` are each for.
+
+### Changed
+- **Obsidian plugin (2.6.0): no cosine cut on full-text or linked rows.** The 0.5 / 0.7
+  groups in the side panel, the Related panel and the chat context picker still apply to rows
+  the vector search found, unchanged. A full-text hit below 0.5 now shows in a "Full-text
+  matches" group with a `full text` badge (listed, unticked, in the picker). In Related, a
+  graph-found note with indexed content but cosine below 0.5 shows under "Linked notes" with a
+  `link` badge: it reached the top of the fused list through your own wiki-links. A note with
+  nothing indexed (cosine 0.00) still stays hidden. Rows from an older server, which carry no
+  `retrieved_by`, are grouped exactly as before.
+- Docstrings no longer describe `similarity` as a field clients are expected to threshold on.
+- **`similarity` is not a relevance threshold.** The 2.11.2 entry below says code reading
+  `similarity` for "confidence or nothing found" logic works with hybrid search; that use is no
+  longer recommended. The number is unchanged (a cosine, under the vault's folder and recency
+  weights), but full-text-only and graph rows score low on it by design. Use `retrieved_by` to
+  keep those rows; `rerank_score` (textbook + GPU only) orders within one query and is not
+  comparable across queries. The server still drops no row by score.
+
+### Compatibility
+- Fields are only added; none is renamed or removed, and `similarity` keeps its value.
+- The eval harness parsers (`eval/adapters.py`) read both the old and the new Markdown and chat
+  context, and keep the tag as `via` on each parsed row.
+
+### Tests
+- `server/tests/test_retrieval_source.py`: a synthetic table whose exact-term row has cosine
+  ~0.2 and never reaches the vector leg — vector, fts and both are each asserted, for vault and
+  textbook, plus graph rows on `/api/similar` and `vault_similar`, the Markdown / chat context
+  tags, and a round trip through the eval parsers.
+- `plugin/tests/render.test.js` (`node --test plugin/tests/render.test.js`): renders the side
+  panel, Related panel and chat picker from fixture responses with a stand-in for Obsidian.
 
 ## [3.3.1] — 2026-11-14 — Docs: README quality pass
 

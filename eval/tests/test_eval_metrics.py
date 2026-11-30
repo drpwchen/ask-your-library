@@ -126,6 +126,50 @@ def test_parse_chat_context():
     assert r[1]["note"] == "Note B"
     assert (r[3]["page_start"], r[3]["page_end"]) == (3, 5)
 
+def test_parsers_take_the_retrieval_tags():
+    """v3.4 appends 'via …' (and 'reranked from #N') after the sim; sim, folder and
+    pages must still parse, and the tag is kept as `via`."""
+    md = ("# vault_search: \"q\" — 2 notes\n"
+          "sim is the cosine to the query, not a relevance score: …\n\n"
+          "1. [[Shoulder exam]] · Evaluation > PE · Medicine · sim 0.25 · via fts #1\n"
+          "   tags: [a]\n"
+          "   first line\n"
+          "2. [[Root note]] · Medicine · sim 0.60 · via vector #1 + fts #3\n\n")
+    r = parse_vault_markdown(md)
+    assert [x["note"] for x in r] == ["Shoulder exam", "Root note"]
+    assert (r[0]["folder"], r[0]["section"], r[0]["sim"], r[0]["via"]) == (
+        "Medicine", "Evaluation > PE", 0.25, "fts #1")
+    assert r[0]["text"] == "first line"
+    assert (r[1]["folder"], r[1]["sim"], r[1]["via"]) == ("Medicine", 0.6, "vector #1 + fts #3")
+
+    md = ("# textbook_search: \"q\" — 1 passages\n"
+          "sim is the cosine to the query, not a relevance score: …\n"
+          "files are relative to `/x`\n\n"
+          "1. **BookA_2e** · Ch 3 > Dosing · p.512 · PDF p.530-531 · sim 0.21 · via fts #2 · reranked from #7\n"
+          "   (BookA_2e/ch03.md)\nparent text\n")
+    r = parse_textbook_markdown(md)
+    assert (r[0]["page_start"], r[0]["page_end"], r[0]["printed_pages"]) == (530, 531, "512")
+    assert (r[0]["sim"], r[0]["section"], r[0]["via"]) == (0.21, "Ch 3 > Dosing", "fts #2")
+    assert r[0]["text"] == "parent text"
+
+    ctx = ("（sim 是與問題的 cosine，不是相關性分數；…）\n\n"
+           "以下是 vault 中與問題相關的筆記內容：\n\n"
+           "【Note A › Sec】(sim=0.20) via fts #1\nbody a\n\n"
+           "以下是教科書中與問題相關的內容：\n\n"
+           "【📖 BookA › BookA/ch1.md › 】(sim=0.31) via vector #4 + fts #1 · reranked from #9\n[p.4] x\n")
+    r = parse_chat_context(ctx)
+    assert [(x["corpus"], x["sim"], x.get("via")) for x in r] == [
+        ("vault", 0.2, "fts #1"), ("textbook", 0.31, "vector #4 + fts #1")]
+    assert r[1]["page_start"] == 4 and r[0]["text"].startswith("body a")
+
+
+def test_old_format_has_no_via():
+    r = parse_vault_markdown("1. [[N]] · F · sim 0.75\n")
+    assert r[0]["folder"] == "F" and "via" not in r[0]
+    r = parse_chat_context("【N › S】(sim=0.70)\nbody\n")
+    assert r[0]["sim"] == 0.7 and "via" not in r[0]
+
+
 def test_cluster_permutation_exact_and_clustered():
     # 4 clusters all +1: exact two-sided p = 2/16
     r = M.cluster_permutation_diff([0] * 4, [1] * 4, ["a", "b", "c", "d"])
