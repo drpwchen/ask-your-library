@@ -28,7 +28,8 @@ from, and the docs stop suggesting `similarity` as a cut-off.
   `lecture_search` Markdown ends each row with `via fts #1`, `via vector #2 + fts #1` or
   `via graph #3`; a reranked textbook row adds `reranked from #7` (the rank change, not the
   logit). The chat context does the same after each `(sim=…)`. A result list with full-text or
-  graph rows opens with one line saying `sim` is a cosine and such rows score low on it.
+  graph rows opens with one line saying `sim` comes from the vector cosine, is not a relevance
+  score, and such rows score low on it.
 - README (EN and zh-TW): "Reading the scores" — what `similarity`, `rerank_score` and
   `retrieved_by` are each for.
 
@@ -48,7 +49,8 @@ from, and the docs stop suggesting `similarity` as a cut-off.
   relation weights; `/api/search-textbooks` also adds its edition-year and source boosts, as
   before), but full-text-only and graph rows score low on it by design. Use `retrieved_by` to
   keep those rows; `rerank_score` (textbook + GPU only) orders within one query and is not
-  comparable across queries. The server still drops no row by score.
+  comparable across queries. The server still drops no row by score. README "Reading the scores"
+  lists what goes into `similarity` on each endpoint.
 
 ### Compatibility
 - Fields are only added; none is renamed or removed, and `similarity` keeps its value.

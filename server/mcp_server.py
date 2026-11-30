@@ -892,8 +892,8 @@ def _found_off_vector(results: list[dict]) -> bool:
 
 # One line above a result list that has full-text or graph rows. Facts only:
 # what the number is and why those rows score low on it.
-SIM_LEGEND = ("sim is the cosine to the query, not a relevance score: rows found by "
-              "full text only (via fts) or through the link graph (via graph) often "
+SIM_LEGEND = ("sim comes from the vector cosine and is not a relevance score: rows found "
+              "by full text only (via fts) or through the link graph (via graph) often "
               "score low on it.")
 
 

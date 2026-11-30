@@ -991,7 +991,7 @@ def _ctx_suffix(r: dict) -> str:
 
 
 # Said once, above the passages, when some of them were found off the vector side.
-CHAT_SIM_LEGEND = ("（sim 是與問題的 cosine，不是相關性分數；標 via fts 的段落是全文關鍵字撈到的，"
+CHAT_SIM_LEGEND = ("（sim 由向量 cosine 算出，不是相關性分數；標 via fts 的段落是全文關鍵字撈到的，"
                    "cosine 常偏低。）")
 
 

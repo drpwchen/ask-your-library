@@ -130,7 +130,7 @@ def test_parsers_take_the_retrieval_tags():
     """v3.4 appends 'via …' (and 'reranked from #N') after the sim; sim, folder and
     pages must still parse, and the tag is kept as `via`."""
     md = ("# vault_search: \"q\" — 2 notes\n"
-          "sim is the cosine to the query, not a relevance score: …\n\n"
+          "sim comes from the vector cosine and is not a relevance score: …\n\n"
           "1. [[Shoulder exam]] · Evaluation > PE · Medicine · sim 0.25 · via fts #1\n"
           "   tags: [a]\n"
           "   first line\n"
@@ -143,7 +143,7 @@ def test_parsers_take_the_retrieval_tags():
     assert (r[1]["folder"], r[1]["sim"], r[1]["via"]) == ("Medicine", 0.6, "vector #1 + fts #3")
 
     md = ("# textbook_search: \"q\" — 1 passages\n"
-          "sim is the cosine to the query, not a relevance score: …\n"
+          "sim comes from the vector cosine and is not a relevance score: …\n"
           "files are relative to `/x`\n\n"
           "1. **BookA_2e** · Ch 3 > Dosing · p.512 · PDF p.530-531 · sim 0.21 · via fts #2 · reranked from #7\n"
           "   (BookA_2e/ch03.md)\nparent text\n")
@@ -152,7 +152,7 @@ def test_parsers_take_the_retrieval_tags():
     assert (r[0]["sim"], r[0]["section"], r[0]["via"]) == (0.21, "Ch 3 > Dosing", "fts #2")
     assert r[0]["text"] == "parent text"
 
-    ctx = ("（sim 是與問題的 cosine，不是相關性分數；…）\n\n"
+    ctx = ("（sim 由向量 cosine 算出，不是相關性分數；…）\n\n"
            "以下是 vault 中與問題相關的筆記內容：\n\n"
            "【Note A › Sec】(sim=0.20) via fts #1\nbody a\n\n"
            "以下是教科書中與問題相關的內容：\n\n"

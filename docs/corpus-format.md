@@ -221,7 +221,7 @@ other side [c01 09:05].
 A search hit on it reads:
 
 ```
-1. **20250301_Example_Shoulder-Ultrasound** · Biceps tendon in the groove · sim 0.80
+1. **20250301_Example_Shoulder-Ultrasound** · Biceps tendon in the groove · sim 0.80 · via vector #1
    (20250301_Example_Shoulder-Ultrasound/Biceps_tendon_and_subscapularis.md)
    source: 2025-03-01 · Dr. Example · 《Shoulder Ultrasound Workshop》
 ```
