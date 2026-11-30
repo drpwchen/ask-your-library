@@ -102,6 +102,8 @@ from config import (
     GPU_LEASE_ACQUIRE_TIMEOUT,
     GPU_LEASE_MIN_HOLD,
     GPU_LEASE_QUEUE_DIR,
+    VAULT_NGRAM_COLUMN,
+    VAULT_NGRAM_FTS_PARAMS,
     template_version,
 )
 from gpu_lease_client import GpuLease, acquire_or_exit
@@ -131,6 +133,7 @@ VPARENTS_TABLE = "vault_parents_v2"
 # unchanged) or "v3" (vault_v3.py: YAML frontmatter, exclusions, hard caps,
 # scope column). Set by main(); v3 only ever writes to a database named with --db.
 PROFILE = "v2"
+_DB_ARG = None  # the --db this run was given (for printed hints)
 
 # Name + a hash of the prefix itself, so a log line can never name one template
 # while a different prefix is actually in use. Recorded per row and per search;
@@ -185,6 +188,10 @@ VCHUNKS_SCHEMA = pa.schema([
     pa.field("query_template_version", pa.utf8()),
     pa.field("indexing_signature", pa.utf8()),
     pa.field("mtime", pa.float64()),
+    # The child text again, under an n-gram full-text index (hybrid search).
+    # Not part of the indexing signature: it changes no vector, and an index
+    # without it is upgraded in place by --migrate-ngram.
+    pa.field(VAULT_NGRAM_COLUMN, pa.utf8()),
 ])
 
 VPARENTS_SCHEMA = pa.schema([
@@ -481,6 +488,66 @@ def get_or_create_table(db, name: str, schema: pa.Schema):
     return db.create_table(name, schema=schema, mode="overwrite")
 
 
+def has_ngram_column(table) -> bool:
+    return VAULT_NGRAM_COLUMN in table.schema.names
+
+
+def ngram_index_present(table) -> bool:
+    return any(VAULT_NGRAM_COLUMN in (i.columns or []) and str(i.index_type).upper() == "FTS"
+               for i in table.list_indices())
+
+
+def build_ngram_index(table) -> None:
+    """(Re)build the n-gram full-text index on text_ng over every row."""
+    t0 = time.time()
+    table.create_fts_index(VAULT_NGRAM_COLUMN, replace=True, **VAULT_NGRAM_FTS_PARAMS)
+    print(f"[ngram] full-text index on {VAULT_NGRAM_COLUMN} built "
+          f"({table.count_rows()} rows, {time.time() - t0:.1f}s)", flush=True)
+
+
+def ensure_ngram_index(table) -> None:
+    """After a run: build the n-gram index if the column has none yet. An
+    existing index takes the run's new rows at the optimize() that
+    compact_and_cleanup does; until then LanceDB scans them unindexed, with
+    the same answer. A table without the column only gets the hint."""
+    if not has_ngram_column(table):
+        print(f"[ngram] {VCHUNKS_TABLE} has no {VAULT_NGRAM_COLUMN} column (built before "
+              f"3.5.0); hybrid search uses the word index on text. Add it with: "
+              f"python server/vault_indexer_v2.py --migrate-ngram" + _db_args(), flush=True)
+        return
+    try:
+        if not ngram_index_present(table):
+            build_ngram_index(table)
+    except Exception as e:  # noqa: BLE001 -- the vectors are written; FTS is extra
+        print(f"[ngram] could not build the n-gram index: {e}", flush=True)
+
+
+def _db_args() -> str:
+    """The --profile/--db part of this run's command line, for printed hints."""
+    return (f" --profile {PROFILE} --db {_DB_ARG}" if _DB_ARG else "")
+
+
+def migrate_ngram(db_path) -> int:
+    """Add text_ng (= text) to an existing vault_chunks_v2 and build its
+    n-gram index. No embedding, no GPU; the vectors are untouched. Safe to
+    re-run: an existing column is kept and the index rebuilt."""
+    db = lancedb.connect(str(db_path))
+    if VCHUNKS_TABLE not in db.table_names():
+        print(f"[migrate-ngram] no {VCHUNKS_TABLE} in {db_path}; nothing to do", flush=True)
+        return 1
+    table = db.open_table(VCHUNKS_TABLE)
+    t0 = time.time()
+    if has_ngram_column(table):
+        print(f"[migrate-ngram] {VAULT_NGRAM_COLUMN} already present", flush=True)
+    else:
+        table.add_columns({VAULT_NGRAM_COLUMN: "text"})
+        print(f"[migrate-ngram] added {VAULT_NGRAM_COLUMN} = text "
+              f"({table.count_rows()} rows, {time.time() - t0:.1f}s)", flush=True)
+    build_ngram_index(table)
+    print(f"[migrate-ngram] done in {time.time() - t0:.1f}s", flush=True)
+    return 0
+
+
 def _unload_embedder(client) -> None:
     """Drop the embedding model from Ollama now instead of after EMBED_KEEP_ALIVE.
 
@@ -523,6 +590,12 @@ def _index_vault_v2(client, incremental: bool, limit: int | None):
     print(f"  indexing_signature={sig}", flush=True)
     if incremental:
         check_signature(chunks_table, sig)
+    # Decided by the table, not by this code: a table built before 3.5.0 has
+    # no text_ng, and a row carrying it would fail the whole write.
+    write_ngram = has_ngram_column(chunks_table)
+    if not write_ngram:
+        print(f"  [ngram] {VCHUNKS_TABLE} has no {VAULT_NGRAM_COLUMN}; writing rows without it "
+              f"(add it with --migrate-ngram)", flush=True)
 
     md_files = collect_md_files(VAULT_PATH)
     scope_map = {}
@@ -624,6 +697,8 @@ def _index_vault_v2(client, incremental: bool, limit: int | None):
                 "query_template_version": VAULT_QUERY_TEMPLATE_VERSION,
                 "indexing_signature": sig, "mtime": c["mtime"],
             }
+            if write_ngram:
+                rec[VAULT_NGRAM_COLUMN] = c["text"]
             if PROFILE == "v3":
                 rec["scope"] = fm.get("scope", "")
             pending_chunk_records.append(rec)
@@ -784,6 +859,7 @@ def _index_vault_v2(client, incremental: bool, limit: int | None):
             except Exception as e:
                 print(f"[orphan] {label} cleanup failed: {e}", flush=True)
 
+    ensure_ngram_index(chunks_table)
     compact_and_cleanup(chunks_table, VCHUNKS_TABLE, PRUNE_WINDOW_FINAL)
     compact_and_cleanup(parents_table, VPARENTS_TABLE, PRUNE_WINDOW_FINAL)
 
@@ -844,8 +920,9 @@ def _v3_cap(parents, children):
 def configure(db: str | None, profile: str) -> None:
     """Point this run at another database (state files move beside it) and/or
     the v3 profile. v3 refuses the live database: its rows would mix with v2's."""
-    global DB_PATH, HASH_CACHE_PATH, ERROR_LOG_PATH, READY_MARKER_DIR, PROFILE
+    global DB_PATH, HASH_CACHE_PATH, ERROR_LOG_PATH, READY_MARKER_DIR, PROFILE, _DB_ARG
     PROFILE = profile
+    _DB_ARG = db
     if db:
         from textbook_indexer_v3 import check_target, live_paths
         target = Path(db).expanduser()
@@ -915,6 +992,9 @@ def main():
     p.add_argument("--reconcile-errors", action="store_true",
                    help="Close error-log entries for files that are already fully indexed "
                         "(no GPU, no embedding), then exit")
+    p.add_argument("--migrate-ngram", action="store_true",
+                   help="Add the text_ng column and its n-gram full-text index to an index "
+                        "built before 3.5.0 (no embedding, no GPU), then exit")
     p.add_argument("--incremental", action="store_true")
     p.add_argument("--limit", type=int, help="Smoke test: only first N files, no table drop")
     p.add_argument("--db", help="Write to this database instead of VAULT_SEARCH_DB_PATH "
@@ -927,6 +1007,9 @@ def main():
                         "machines with no lease script configured)")
     args = p.parse_args()
     configure(args.db, args.profile)
+
+    if args.migrate_ngram:
+        sys.exit(migrate_ngram(DB_PATH))
 
     if args.reconcile_errors:
         log = load_json(ERROR_LOG_PATH)

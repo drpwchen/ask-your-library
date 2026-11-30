@@ -97,7 +97,7 @@ from config import (
     TEXTBOOK_RERANK, RERANK_POOL, RERANK_MAX_LENGTH, TEXTBOOK_DB_PATH,
     RERANK_GUIDELINE_PRIOR, RERANK_YEAR_PRIOR, VAULT_EXCERPT_CHARS,
     VAULT_RETRIEVAL, VAULT_FTS_COLUMN, VAULT_SECTIONS_PER_NOTE,
-    VAULT_PATH, NO_VAULT_MESSAGE,
+    VAULT_NGRAM_COLUMN, VAULT_PATH, NO_VAULT_MESSAGE,
 )
 import scope as S
 import books_meta
@@ -1458,15 +1458,46 @@ def _vault_retrieve_v1(query: str, folder: str | None, fetch_n: int,
     return format_results(results_df, include_excerpt=include_excerpt)
 
 
+NGRAM_MIGRATE_HINT = "run `python server/vault_indexer_v2.py --migrate-ngram`"
+
+
+def vault_fts_column(table) -> tuple[str, str | None]:
+    """(full-text column for a hybrid vault search, note on what is missing).
+
+    VAULT_FTS_COLUMN "auto" picks the n-gram column when the table has it and
+    `text` otherwise. The note is None when the n-gram search is fully set up;
+    otherwise it says why not and how to fix it. The search still runs either
+    way (LanceDB scans a column that has no index), just not as measured.
+    """
+    names = set(table.schema.names)
+    col = VAULT_FTS_COLUMN
+    if col == "auto":
+        if VAULT_NGRAM_COLUMN not in names:
+            return "text", (f"no {VAULT_NGRAM_COLUMN} column (index built before 3.5.0); "
+                            f"full-text runs on text: {NGRAM_MIGRATE_HINT}")
+        col = VAULT_NGRAM_COLUMN
+    if col == VAULT_NGRAM_COLUMN and col in names:
+        try:
+            indexed = any(col in (i.columns or []) and str(i.index_type).upper() == "FTS"
+                          for i in table.list_indices())
+        except Exception:  # noqa: BLE001 -- unknown is not "missing"
+            indexed = True
+        if not indexed:
+            return col, f"{col} has no full-text index: {NGRAM_MIGRATE_HINT}"
+    return col, None
+
+
 def _vault_retrieve_v2(query: str, folder: str | None, fetch_n: int,
                        include_excerpt: bool, scope_where: str | None = None,
                        retrieval: str = "vector", keep_ids: bool = False) -> list[dict]:
     """v2 retrieval: vault_chunks_v2, child hit → parent text as the excerpt.
 
     `retrieval="hybrid"` fuses the vector ranking with a full-text ranking on
-    VAULT_FTS_COLUMN (RRF), as textbook_search does; the fused score goes in
-    `_fused` and rows keep cosine `similarity`. A missing FTS index falls back
-    to vector and records why in `_fallback` on the first row. `keep_ids` adds
+    the column `vault_fts_column` picks (RRF), as textbook_search does; the
+    fused score goes in `_fused` and rows keep cosine `similarity`. A hybrid
+    search that errors falls back to vector and records why in `_fallback` on
+    the first row; that row also carries `_fts_column` and, when the n-gram
+    search is not fully set up, `_fts_note`. Use `pop_vault_run_info`. `keep_ids` adds
     `_pid` (parent id) for callers that group sections; both are internal and
     popped before anything leaves the server.
     """
@@ -1488,9 +1519,12 @@ def _vault_retrieve_v2(query: str, folder: str | None, fetch_n: int,
 
     where = _folder_where(folder, scope_where)
 
+    hybrid = str(retrieval).lower() == "hybrid"
+    fts_col, fts_note = vault_fts_column(chunks_table) if hybrid else (None, None)
+
     def _search(mode: str):
         if mode == "hybrid":
-            sb = (chunks_table.search(query_type="hybrid", fts_columns=VAULT_FTS_COLUMN)
+            sb = (chunks_table.search(query_type="hybrid", fts_columns=fts_col)
                   .vector(qe).text(query).distance_type("cosine")
                   .rerank(_rrf_reranker()).limit(fetch_n))
         else:
@@ -1499,7 +1533,6 @@ def _vault_retrieve_v2(query: str, folder: str | None, fetch_n: int,
             sb = sb.where(where, prefilter=True)
         return sb.to_pandas()
 
-    hybrid = str(retrieval).lower() == "hybrid"
     fallback = None
     if hybrid:
         try:
@@ -1541,6 +1574,10 @@ def _vault_retrieve_v2(query: str, folder: str | None, fetch_n: int,
         formatted.append(entry)
     if fallback and formatted:
         formatted[0]["_fallback"] = fallback
+    elif fts_note and formatted:
+        formatted[0]["_fts_note"] = fts_note
+    if hybrid and formatted:
+        formatted[0]["_fts_column"] = fts_col
 
     if pending:
         parent_rows = fetch_vault_parents([pid for _, pid, _ in pending])
@@ -1549,6 +1586,17 @@ def _vault_retrieve_v2(query: str, folder: str | None, fetch_n: int,
             text = str(parent.get("text", "")) if parent else child_text
             entry["excerpt"] = _clean(vault_excerpt(text))
     return formatted
+
+
+def pop_vault_run_info(rows: list[dict]) -> dict:
+    """Take the run-level keys `_vault_retrieve_v2` puts on its first row
+    (fallback reason, FTS column, FTS note) off every row; return them."""
+    info: dict = {}
+    for r in rows:
+        for k in ("_fallback", "_fts_column", "_fts_note"):
+            if k in r:
+                info[k] = r.pop(k)
+    return info
 
 
 def vault_excerpt(section_text: str) -> str:
@@ -1560,6 +1608,16 @@ def vault_excerpt(section_text: str) -> str:
     if VAULT_EXCERPT_CHARS > 0:
         return section_text[:VAULT_EXCERPT_CHARS]
     return section_text
+
+
+_warned: set[str] = set()
+
+
+def _warn_once(msg: str) -> None:
+    """A setup problem worth one line in the server log, not one per query."""
+    if msg not in _warned:
+        _warned.add(msg)
+        logging.getLogger(__name__).warning(f"[vault_search] {msg}")
 
 
 class ScopeRefused(Exception):
@@ -1625,6 +1683,10 @@ def _vault_search_raw(arguments: dict, ctx: dict | None = None) -> dict:
     else:
         formatted = _vault_retrieve_v1(query, folder, min(n * 5, 100), include_excerpt, scope_where)
 
+    run_info = pop_vault_run_info(formatted)
+    if run_info.get("_fts_note"):
+        _warn_once(run_info["_fts_note"])
+
     # Belt and braces: the prefilter already applied the scope; this re-check
     # costs nothing and keeps a backend that ignored the WHERE from leaking.
     formatted = [r for r in formatted if S.folder_in_scope(r.get("folder"), sc, smap)]
@@ -1640,7 +1702,7 @@ def _vault_search_raw(arguments: dict, ctx: dict | None = None) -> dict:
             and not _is_cowork_path(r.get("folder", ""))
         ]
 
-    retrieval_fallback = formatted[0].pop("_fallback", None) if formatted else None
+    retrieval_fallback = run_info.get("_fallback")
     fused = any("_fused" in r for r in formatted)
 
     # Deduplicate by note name, keeping highest similarity. With
@@ -1731,6 +1793,8 @@ def _vault_search_raw(arguments: dict, ctx: dict | None = None) -> dict:
         "v2_fallback_reason": fallback_reason,
         "retrieval": ("hybrid" if fused else "vector") if use_v2 else "v1",
         "retrieval_fallback": retrieval_fallback,
+        "fts_column": run_info.get("_fts_column"),
+        "fts_note": run_info.get("_fts_note"),
         "sections_per_note": k_sections,
         "top_score": round(top_score, 4),
         "score_gap_top1_top2": round(score_gap, 4),

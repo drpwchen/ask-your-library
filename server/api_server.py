@@ -42,7 +42,7 @@ from indexer import (
 from graph_builder import load_graph, get_neighbors
 from mcp_server import (
     find_relations_for_notes, handle_tool_call, fetch_textbook_parents,
-    vault_v2_active, _vault_retrieve_v2, get_vault_chunks_table,
+    vault_v2_active, _vault_retrieve_v2, pop_vault_run_info, get_vault_chunks_table,
     leg_fields, via_token, _found_off_vector,
     _vault_search_raw, _textbook_search_v2_raw, lecture_enabled,
     NoVaultIndex, ScopeRefused, TextbookIndexMissing,
@@ -77,6 +77,7 @@ from config import (
     VAULT_PATH, NO_VAULT_MESSAGE, CLAUDE_CMD, OLLAMA_VAULT_MODEL,
     API_HOST, API_PORT, SEARCH_LOG_PATH, TEXTBOOK_PATH,
     SOURCE_BOOST_PATH, ASSISTANT_PERSONA, ASSISTANT_LANGUAGE,
+    VAULT_RETRIEVAL, CHAT_VAULT_SECTIONS_PER_NOTE,
 )
 
 PORT = API_PORT
@@ -322,12 +323,19 @@ def search(
         return _no_vault()
     query = _clean(query)
     # v2 (parent-child tables) when the flag file is on, mirroring mcp_server's
-    # dual retrieval; a missing or broken v2 index falls back to v1.
+    # dual retrieval; a missing or broken v2 index falls back to v1. The
+    # retrieval mode follows VAULT_SEARCH_VAULT_RETRIEVAL, as vault_search does.
     raw_rows = None
+    fused = False
     if vault_v2_active():
         try:
             raw_rows = _vault_retrieve_v2(
-                query, folder, min(n_results * 10, 150), include_excerpt=False)
+                query, folder, min(n_results * 10, 150), include_excerpt=False,
+                retrieval=VAULT_RETRIEVAL)
+            info = pop_vault_run_info(raw_rows)
+            if info.get("_fallback"):
+                logger.warning(f"[search] hybrid fell back to vector: {info['_fallback']}")
+            fused = any("_fused" in r for r in raw_rows)
         except Exception as e:
             logger.warning(f"[search] v2 retrieval failed, falling back to v1: {e}")
             raw_rows = None
@@ -364,7 +372,10 @@ def search(
     # Rerank with path + recency + relation weighting
     graph = _get_graph()
     graph_relations = graph.get("extracted_relations", [])
-    formatted = rerank(formatted, query=query, graph_relations=graph_relations)
+    # A hybrid ranking is ordered by its fused (RRF) score; `similarity` stays
+    # the cosine either way.
+    formatted = rerank(formatted, query=query, graph_relations=graph_relations,
+                       rank_key="_fused" if fused else None)
     formatted = formatted[:n_results]
 
     # Graph expansion: PPR (personalized PageRank) seeded on the top semantic hits
@@ -381,6 +392,7 @@ def search(
     for r in formatted:
         r.pop("mtime", None)
         r.pop("raw_similarity", None)
+        r.pop("_fused", None)
 
     result = {"query": query, "results": formatted, "total": len(formatted)}
     if graph_linked:
@@ -942,10 +954,11 @@ def chat_retrieve(query: str, quotas: dict | None = None, ctx: dict | None = Non
     quotas = quotas or CHAT_QUOTAS
     out: dict[str, list[dict]] = {"vault": [], "textbook": [], "lecture": []}
     if quotas.get("vault"):
+        vargs = {"query": query, "n_results": quotas["vault"], "include_excerpt": True}
+        if CHAT_VAULT_SECTIONS_PER_NOTE > 0:   # chat-only override; unset = vault_search's
+            vargs["sections_per_note"] = CHAT_VAULT_SECTIONS_PER_NOTE
         try:
-            out["vault"] = _vault_search_raw(
-                {"query": query, "n_results": quotas["vault"], "include_excerpt": True}, ctx
-            )["results"]
+            out["vault"] = _vault_search_raw(vargs, ctx)["results"]
         except (NoVaultIndex, ScopeRefused) as e:
             logger.warning(f"[chat] vault retrieval refused: {e}")
     if quotas.get("textbook"):

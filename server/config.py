@@ -147,15 +147,33 @@ VAULT_SEARCH_LOG_PATH = _path(
 VAULT_EXCERPT_CHARS = int(os.environ.get("VAULT_SEARCH_VAULT_EXCERPT_CHARS", "0"))
 
 # v2 vault retrieval mode: "vector" (default) or "hybrid" (vector + full-text,
-# RRF), which needs a native FTS index on VAULT_FTS_COLUMN of vault_chunks_v2;
-# without one the search falls back to vector and logs why. Opt-in until
-# measured on the vault question set.
+# RRF). The full-text side searches VAULT_FTS_COLUMN of vault_chunks_v2; a
+# search that errors falls back to vector and logs why. Opt-in.
 VAULT_RETRIEVAL = os.environ.get("VAULT_SEARCH_VAULT_RETRIEVAL", "vector").lower()
-VAULT_FTS_COLUMN = os.environ.get("VAULT_SEARCH_VAULT_FTS_COLUMN", "text")
+# "auto" (default) = the n-gram column `text_ng` when the table has it, else
+# `text`. `text_ng` holds the child text again under its own n-gram (2-3
+# character) full-text index, built by vault_indexer_v2.py; n-grams match
+# Chinese terms and abbreviations that the word tokenizer cannot split. An
+# index built before 3.5.0 has no `text_ng` until
+# `vault_indexer_v2.py --migrate-ngram` adds it (no re-embedding).
+VAULT_FTS_COLUMN = os.environ.get("VAULT_SEARCH_VAULT_FTS_COLUMN", "auto")
+VAULT_NGRAM_COLUMN = "text_ng"
+# The n-gram index on VAULT_NGRAM_COLUMN (the settings measured on the vault
+# question set). No stemming or stop words: n-grams are not words.
+VAULT_NGRAM_FTS_PARAMS = dict(
+    use_tantivy=False, base_tokenizer="ngram", ngram_min_length=2, ngram_max_length=3,
+    prefix_only=False, lower_case=True, ascii_folding=True, stem=False,
+    remove_stop_words=False,
+)
 # Distinct sections of one note quoted per result (1 = the best-matching
 # section only, the default). >1 appends the note's next-best sections to the
 # excerpt, so an answer spread over a long note's sections reaches the reader.
 VAULT_SECTIONS_PER_NOTE = int(os.environ.get("VAULT_SEARCH_VAULT_SECTIONS_PER_NOTE", "1"))
+# The same, for the plugin chat context only (MCP vault_search keeps the
+# setting above). Unset/0 = follow VAULT_SECTIONS_PER_NOTE. 3 roughly doubles
+# the vault part of the chat context, which a small local model may not cope
+# with; off by default.
+CHAT_VAULT_SECTIONS_PER_NOTE = int(os.environ.get("VAULT_SEARCH_CHAT_VAULT_SECTIONS_PER_NOTE", "0") or 0)
 
 # Instruction prefix prepended to every vault QUERY before embedding (Qwen3
 # instruct format). Documents are embedded WITHOUT it, so changing this changes
