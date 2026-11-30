@@ -39,13 +39,14 @@ class FakeClient:
 
 
 @pytest.fixture
-def db(monkeypatch):
+def db(monkeypatch, tmp_path):
+    # Its own temp database: never the configured TEXTBOOK_DB_PATH, which a
+    # developer's config may point at a real index (this fixture used to empty it).
     monkeypatch.setattr(mcp_server.ollama, "Client", FakeClient)
-    path = mcp_server.TEXTBOOK_DB_PATH
-    shutil.rmtree(path, ignore_errors=True)
-    path.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "textbook_db"
+    path.mkdir()
+    monkeypatch.setattr(mcp_server, "TEXTBOOK_DB_PATH", path)
     yield lancedb.connect(str(path))
-    shutil.rmtree(path, ignore_errors=True)
 
 
 def v2_row(i, book, file, text, v, parent="p0", kind="body"):

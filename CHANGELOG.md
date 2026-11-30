@@ -8,6 +8,29 @@ Versions before 2.6.0 were not tagged. `plugin/manifest.json` carries the Obsidi
 plugin's own version (2.6.0) and moves only when something inside `plugin/` changes,
 so it deliberately does not track these tags.
 
+## [3.4.1] — 2026-11-30 — Eval guards: no answers from cut text, no silent failures; tests leave the real index alone
+
+### Fixed
+- **`eval/e2e.py` refuses a retrieval run whose text was cut.** `harness.py run` without
+  `--keep-text` cuts every passage to 1500 characters, so end-to-end answers were written from
+  about half of what a full run shows, and the scores could not be compared with a full run's.
+  `run` now writes `keep_text` and `text_limit` into the run file; `e2e.py` stops with the
+  command to re-run (`harness.py run … --keep-text`) when the run says it was cut, or when an
+  older run file with no such field has most of its passages at exactly 1500 characters.
+- **`eval/adapters.py` counts failures it used to skip.** A corpus the question asks for whose
+  tool is not registered (e.g. `lecture_search` without a lecture index), and a plain-text setup
+  reply such as `No vault index found…`, are now the question's `error` instead of "searched,
+  0 results", so the error count `run` prints catches a broken setup.
+- **`server/tests/test_v3_search.py` no longer deletes the configured textbook index.** Its
+  fixture emptied `TEXTBOOK_DB_PATH` before and after each test; in a checkout whose config points
+  there at a real index, running pytest wiped it. The fixture now uses its own temp database.
+
+### Tests
+- `eval/tests/test_measurement_guards.py`: run-file header, e2e refusal (header and old-file
+  check, plus runs it must accept), and the adapter's error cases.
+- `server/tests/test_tests_keep_real_index.py`: runs `test_v3_search.py` with
+  `VAULT_SEARCH_TEXTBOOK_DB_PATH` aimed at a stand-in index in a temp dir and checks it survives.
+
 ## [3.4.0] — 2026-11-30 — Every result says which retrieval found it; `similarity` is a cosine, not a relevance threshold
 
 In hybrid search, a row only the full-text side found (an exact drug name, a dose, an
