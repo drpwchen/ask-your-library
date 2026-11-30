@@ -8,6 +8,44 @@ Versions before 2.6.0 were not tagged. `plugin/manifest.json` carries the Obsidi
 plugin's own version (2.6.0) and moves only when something inside `plugin/` changes,
 so it deliberately does not track these tags.
 
+## [3.5.0] — 2026-11-30 — Vault full-text search that matches Chinese terms; the sidebar follows the retrieval setting
+
+### Added
+- **`text_ng` n-gram column on `vault_chunks_v2`.** Each child chunk's text is stored again
+  under a full-text index of 2–3 character n-grams, so a hybrid vault search
+  (`VAULT_SEARCH_VAULT_RETRIEVAL=hybrid`) matches a Chinese term or an abbreviation inside a
+  longer run of text, which the word tokenizer never splits out. `vault_indexer_v2.py` writes the
+  column and builds its index on a new table, and keeps it current on incremental runs. The
+  column is not part of the indexing signature: no vector changes.
+- **`vault_indexer_v2.py --migrate-ngram`** adds `text_ng` and its index to an index built
+  before 3.5.0, in place: no embedding, no GPU (about 13 s for 70k chunks). Pass the same
+  `--profile`/`--db` you index with. Until then an incremental run keeps writing to the old table
+  without the column and prints the command.
+- **`VAULT_SEARCH_CHAT_VAULT_SECTIONS_PER_NOTE`**: sections per note for the plugin chat context
+  only; `vault_search` keeps `VAULT_SEARCH_VAULT_SECTIONS_PER_NOTE`. Unset (default) = follow it.
+  3 roughly doubles the vault part of the chat context, so it stays off unless you set it.
+
+### Changed
+- **`VAULT_SEARCH_VAULT_FTS_COLUMN` defaults to `auto`**: `text_ng` when the table has it, else
+  `text` (the old default). Set `text` to keep a full-text index you built on `text` yourself.
+  When hybrid cannot use the n-gram index, the vault search log says why (`fts_column`,
+  `fts_note`) and the server log says it once.
+
+### Fixed
+- **`/api/search` (the plugin sidebar) follows `VAULT_SEARCH_VAULT_RETRIEVAL`.** It searched
+  the vault by vector only whatever the setting, so the sidebar never showed what full-text
+  found. It now passes the setting on, orders a hybrid result by its fused score as
+  `vault_search` does, and keeps `similarity` the cosine.
+
+### Measured (retrieval only, the author's vault, same index for both versions)
+- 40 existing gold vault questions, MCP n=10, gold-only MRR: 0.652 (vector) → 0.716 (hybrid +
+  `text_ng`); 12 questions better, 5 worse; paired permutation p = 0.15.
+- 25 exact-term questions (pooled judgments): MRR 0.860 → 0.960; 4 better, 0 worse; p = 0.13.
+- 25 questions whose answer spans several sections of one note, chat context: required sections
+  covered 26% → 33% (hybrid) → 65% (hybrid + 3 sections per note); vault context characters
+  (median) +13% / +107%.
+- With the defaults (vector, 1 section) the results are identical to 3.4.1 on all 90 questions above.
+
 ## [3.4.1] — 2026-11-30 — Eval guards: no answers from cut text, no silent failures; tests leave the real index alone
 
 ### Fixed
