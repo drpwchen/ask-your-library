@@ -77,6 +77,8 @@ _PRINTED = re.compile(r"^p\.\S+$")
 # v3.4+: tokens after the sim -- "via fts #1", "via vector #2 + fts #1", "reranked from #7".
 _VIA = re.compile(r"^via (.+)$")
 _RERANKED = re.compile(r"^reranked from #\d+$")
+# format_vault_markdown / format_textbook_markdown with no results.
+_EMPTY_REPLY = re.compile(r'^No (?:vault notes|textbook passages|lecture passages) found for "')
 
 
 def _pop_tags(meta: list[str]) -> str | None:
@@ -271,7 +273,12 @@ class McpSystem:
                 ("textbook", "textbook_search", {}, parse_textbook_markdown),
                 ("lecture", "lecture_search", {}, lambda md: parse_textbook_markdown(md, "lecture"))]
         for corpus, tool, args, parse in plan:
-            if corpus not in corpora or tool not in self.tools:
+            if corpus not in corpora:
+                continue
+            # A corpus that was asked for but cannot be searched is an error, not
+            # "searched, 0 results": otherwise a broken setup scores like a bad system.
+            if tool not in self.tools:
+                errors.append(f"{tool}: tool not registered on this server")
                 continue
             t0 = time.time()
             md = self.call(tool, {"query": query, "n_results": self.n, **args, **(extra or {})})
@@ -279,8 +286,15 @@ class McpSystem:
             if md.lstrip().startswith('{"error"'):
                 errors.append(f"{tool}: {md[:200]}")
                 continue
+            rows = parse(md)
+            # Setup problems come back as plain text ("No vault index found…",
+            # "No vault configured…", a scope refusal). The only reply with no
+            # rows that means "searched, nothing matched" is the empty-result line.
+            if not rows and not _EMPTY_REPLY.match(md.strip()):
+                errors.append(f"{tool}: {md.strip()[:200]}")
+                continue
             searched.append(corpus)
-            res.extend(parse(md))
+            res.extend(rows)
         return {"results": res, "searched": searched, "latency_ms": lat,
                 "error": "; ".join(errors) or None}
 

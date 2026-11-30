@@ -15,6 +15,9 @@ retrieved (saved run, so the retrieval is frozen), then grades it:
     python eval/e2e.py --set gold.jsonl --run runs/mcp.json --out runs/mcp.e2e.json
     python eval/e2e.py --summarize runs/mcp.e2e.json
 
+The run must keep full passage text (`harness.py run --keep-text`); a run whose
+text was cut is refused, since its answers are not comparable with a full run's.
+
 Each finished question is appended to <out>.partial.jsonl as soon as it is done.
 Re-running the same command skips those questions, so a stop (Ctrl-C, killed task,
 usage limit) loses only the questions in flight. A usage-limit reply stops the run
@@ -37,7 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import llm  # noqa: E402
-from harness import load_jsonl  # noqa: E402
+from harness import TEXT_LIMIT, load_jsonl  # noqa: E402
 
 ANSWER_VERSION = "answer-v1"
 GRADE_VERSION = "grade-v1"
@@ -108,6 +111,33 @@ def grade(q: dict, sources: list[dict], reply: str, model: str) -> dict:
     return llm.ask_json(prompt, GRADE_SYSTEM, model=model)
 
 
+def cut_text_problem(run: dict) -> str | None:
+    """Why this retrieval run cannot feed e2e, or None if it can.
+
+    `harness.py run` without --keep-text cuts each passage to TEXT_LIMIT
+    characters, so the answerer sees about half of what a full run shows and the
+    scores are not comparable. Newer run files say so in their header; for an
+    older file, many passages ending at exactly TEXT_LIMIT characters gives the
+    cut away (an uncut run has almost none)."""
+    if "keep_text" in run:
+        if run["keep_text"]:
+            return None
+        why = f"its header says result text was cut to {run.get('text_limit') or TEXT_LIMIT} characters"
+    else:
+        lens = [len(r.get("text") or "") for ans in run.get("answers", {}).values()
+                for r in ans.get("results", [])]
+        lens = [n for n in lens if n]
+        cut = sum(1 for n in lens if n == TEXT_LIMIT)
+        if cut < 5 or cut < 0.2 * len(lens):
+            return None
+        why = (f"{cut} of its {len(lens)} passages are exactly {TEXT_LIMIT} characters long, "
+               "the mark of the cut (the file has no keep_text header)")
+    return (f"refusing to run e2e on {run.get('label') or 'this run'}: {why}. "
+            "Re-run the retrieval with full text, e.g. "
+            "`python eval/harness.py run --set <set> --system <system> --keep-text --out <run.json>`, "
+            "then point --run at the new file.")
+
+
 def run_one(q: dict, ans: dict, k: int, model: str) -> dict:
     srcs = select_sources(ans, k)
     t0 = time.time()
@@ -167,6 +197,9 @@ def main(argv=None) -> int:
     if a.limit:
         qs = qs[: a.limit]
     run = json.loads(Path(a.run).read_text(encoding="utf-8"))
+    problem = cut_text_problem(run)
+    if problem:
+        raise SystemExit(problem)
     header = {"run": a.run, "model": a.model, "k": a.k,
               "answer_version": ANSWER_VERSION, "grade_version": GRADE_VERSION}
     ckpt = Path(a.out + ".partial.jsonl")

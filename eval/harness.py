@@ -29,6 +29,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import metrics as M  # noqa: E402
 
+# Without --keep-text, `run` cuts every result's text to this many characters to
+# keep run files small. Fine for hit/MRR scoring; e2e.py refuses such a run,
+# because answers written from half a passage are not comparable with full ones.
+TEXT_LIMIT = 1500
+
 
 def load_jsonl(p: Path) -> list[dict]:
     if not p or not Path(p).exists():
@@ -72,7 +77,9 @@ def cmd_run(a) -> int:
     out = {"system": a.system, "label": a.label or a.system, "set": str(a.set),
            "tool_args": tool_args, "env": a.env or [], "env_json": a.env_json,
            "started": time.strftime("%Y-%m-%dT%H:%M:%S"), "n": a.n,
-           "server_dir": a.server_dir, "base_url": a.base_url, "answers": {}}
+           "server_dir": a.server_dir, "base_url": a.base_url,
+           "keep_text": bool(a.keep_text), "text_limit": None if a.keep_text else TEXT_LIMIT,
+           "answers": {}}
     corp_all = ("vault", "textbook", "lecture")
     for i, q in enumerate(qs, 1):
         corpora = corp_all if a.all_corpora else tuple(
@@ -86,7 +93,7 @@ def cmd_run(a) -> int:
             r = {"results": [], "searched": [], "latency_ms": {}, "error": f"{type(e).__name__}: {e}"}
         if not a.keep_text:
             for x in r["results"]:
-                x["text"] = x.get("text", "")[:1500]
+                x["text"] = x.get("text", "")[:TEXT_LIMIT]
         out["answers"][q["id"]] = r
         if i % 10 == 0 or i == len(qs):
             print(f"[{a.system}] {i}/{len(qs)}", file=sys.stderr, flush=True)
@@ -236,7 +243,8 @@ def main(argv=None) -> int:
     r.add_argument("--base-url", help="send MCP calls to a running server instead of in-process")
     r.add_argument("--api-key-file")
     r.add_argument("--all-corpora", action="store_true", help="search every corpus, not just the target")
-    r.add_argument("--keep-text", action="store_true")
+    r.add_argument("--keep-text", action="store_true",
+                   help=f"save full result text (default: cut to {TEXT_LIMIT} chars; e2e.py needs full text)")
     r.add_argument("--tool-args", help="JSON merged into every tool call, e.g. {\"retrieval\": \"hybrid\"}")
     r.add_argument("--env-json", help="JSON object of env vars set before the server modules load")
     r.add_argument("--env", action="append", help="KEY=VALUE set before the server modules load (repeatable)")

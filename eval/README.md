@@ -62,6 +62,18 @@ python eval/harness.py compare --set silver.jsonl --a runs/base.json --b runs/ft
 python eval/e2e.py --set gold.jsonl --run runs/mcp.json --out runs/mcp.e2e.json
 ```
 
+Keep `--keep-text` on any run that may feed `e2e.py`. Without it, `run` cuts each
+passage to 1500 characters (enough for hit/MRR scoring) and writes
+`"keep_text": false` into the run file; `e2e.py` refuses such a run, and also an
+older run file with no `keep_text` field whose passages mostly stop at exactly
+1500 characters, because answers written from half a passage are not comparable
+with a full run's.
+
+A corpus the question asks for but the system cannot search — the tool is not
+registered (no lecture index), or the server answers with a setup message such as
+`No vault index found…` — is recorded in that question's `error`, not as
+"searched, 0 results"; `run` prints how many questions had errors.
+
 `--env-json` sets server configuration before the modules load (useful for a dev
 checkout that has no `.env`); `--tool-args '{"retrieval": "hybrid"}'` passes
 experiment switches to every tool call. In-process runs write their search logs
@@ -93,4 +105,5 @@ comparison turns out significant afterwards. The defaults `compare` supports:
 
 ## Tests
 
-`python eval/tests/test_eval_metrics.py` (stdlib only).
+`python eval/tests/test_eval_metrics.py`, `python eval/tests/test_measurement_guards.py`
+(stdlib only; or `pytest eval/tests`).
