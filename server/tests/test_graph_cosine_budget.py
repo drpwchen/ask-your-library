@@ -4,8 +4,8 @@
 link graph instead of the vector search. That number comes from one prefiltered
 vector query, and the query ranks CHUNKS: a note split into hundreds of them can
 fill the row budget on its own, and whichever notes sit furthest away fall off
-the end. They then report 0.0 — under every client threshold, so the Obsidian
-panel (which hides anything below 0.5) drops rows the endpoint did return.
+the end. They then report 0.0, the value reserved for notes with nothing
+indexed, so the Obsidian panel hides rows that do have content.
 
 Measured on a real vault: 4 of 40 graph candidates came back with no cosine,
 each of them one of the four least similar. Chunks per note averaged 20, which

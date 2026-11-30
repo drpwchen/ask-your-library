@@ -16,13 +16,14 @@ Anything that cut on `similarity` dropped exactly those rows. Results now say wh
 from, and the docs stop suggesting `similarity` as a cut-off.
 
 ### Added
-- **`retrieved_by` on every result row** — `["vector"]`, `["fts"]`, `["vector", "fts"]`,
+- **`retrieved_by` on result rows** — `["vector"]`, `["fts"]`, `["vector", "fts"]`,
   `["graph"]` or `["vector", "graph"]` — plus `vector_rank` / `fts_rank` / `graph_rank`
   (1-based rank on that leg, present only for the legs that found the row). Hybrid textbook,
   lecture and vault search record the ranks inside the RRF step from the two lists it fuses;
   `/api/similar` and `vault_similar` mark graph-found notes; `/api/search` and
   `/api/search-textbooks` (vector only) say `["vector"]`. If a hybrid search falls back to
-  vector, its rows say `["vector"]`.
+  vector, its rows say `["vector"]`; if recording the ranks fails, hybrid rows carry no
+  `retrieved_by` rather than the search falling back.
 - **The model sees the source too.** MCP `vault_search` / `vault_similar` / `textbook_search` /
   `lecture_search` Markdown ends each row with `via fts #1`, `via vector #2 + fts #1` or
   `via graph #3`; a reranked textbook row adds `reranked from #7` (the rank change, not the
@@ -44,7 +45,8 @@ from, and the docs stop suggesting `similarity` as a cut-off.
 - **`similarity` is not a relevance threshold.** The 2.11.2 entry below says code reading
   `similarity` for "confidence or nothing found" logic works with hybrid search; that use is no
   longer recommended. The number is unchanged (a cosine, under the vault's folder and recency
-  weights), but full-text-only and graph rows score low on it by design. Use `retrieved_by` to
+  weights; `/api/search-textbooks` also adds its edition-year and source boosts, as before),
+  but full-text-only and graph rows score low on it by design. Use `retrieved_by` to
   keep those rows; `rerank_score` (textbook + GPU only) orders within one query and is not
   comparable across queries. The server still drops no row by score.
 

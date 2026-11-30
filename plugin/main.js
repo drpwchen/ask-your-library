@@ -224,9 +224,6 @@ function extractSection(content, sectionName) {
   return captured.join("\n").trim();
 }
 
-/**
- * Build headers object for API requests, always including API key if set.
- */
 // --- Result grouping ---
 // `similarity` is a cosine. A row the server found by full text (an exact drug
 // name, a dose) or through the wiki-link graph sits far from the query in vector
@@ -312,6 +309,9 @@ function renderMeta(el, r) {
   return meta;
 }
 
+/**
+ * Build headers object for API requests, always including API key if set.
+ */
 function apiHeaders(plugin, extra = {}) {
   const headers = { ...extra };
   if (plugin.settings.apiKey) {
