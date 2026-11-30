@@ -197,6 +197,8 @@ claude mcp add vault-search -- /abs/path/to/ask-your-library/.venv/bin/python /a
 | `VAULT_SEARCH_PATH_WEIGHTS` | `{}` | 在排序中加權／降權資料夾。 |
 | `VAULT_SEARCH_EXCLUDE_PATTERNS` | （無） | 預設把衍生筆記（草稿、暫存）排除在搜尋外。 |
 
+**vault 全文比對（選用）。** `VAULT_SEARCH_VAULT_RETRIEVAL=hybrid` 會讓 `vault_search`、chat 的 context 和 plugin 側欄（`/api/search`）都把向量與全文結果用 RRF 合併。全文那一側讀 `text_ng`：每個 chunk 文字的副本，建的是 2–3 字元的 n-gram 索引，所以藏在一長串中文裡的詞和縮寫也比得到；它由 `vault_indexer_v2.py` 建立與維護（`VAULT_SEARCH_VAULT_FTS_COLUMN` 預設 `auto`＝有 `text_ng` 就用）。3.5.0 以前建的索引沒有這欄，跑一次 `python server/vault_indexer_v2.py --migrate-ngram`（加上你建索引時用的 `--profile`／`--db`；不重嵌，幾秒）就補上——在那之前 hybrid 用的是一般的 `text`，搜尋 log 的 `fts_note` 會寫出來。`VAULT_SEARCH_VAULT_SECTIONS_PER_NOTE=k` 讓每篇筆記最多引 k 段；`VAULT_SEARCH_CHAT_VAULT_SECTIONS_PER_NOTE=k` 只套用在 chat 的 context（不設＝跟前者一樣）。k=3 大約讓 chat context 裡 vault 的部分變成兩倍，請確認你的 chat 模型吃得下。
+
 ### 怎麼讀分數：`similarity`、`rerank_score`、`retrieved_by`
 
 每一列結果最多帶三種數字，各自回答不同的問題，沒有一個是相關性門檻。
