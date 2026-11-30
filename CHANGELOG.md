@@ -36,7 +36,8 @@ from, and the docs stop suggesting `similarity` as a cut-off.
 ### Changed
 - **Obsidian plugin (2.6.0): no cosine cut on full-text or linked rows.** The 0.5 / 0.7
   groups in the side panel, the Related panel and the chat context picker still apply to rows
-  the vector search found, unchanged. A full-text hit below 0.5 now shows in a "Full-text
+  the vector search found, unchanged; a full-text or linked row at 0.5 or above stays in them,
+  with its badge. A full-text hit below 0.5 now shows in a "Full-text
   matches" group with a `full text` badge (listed, unticked, in the picker). In Related, a
   graph-found note with indexed content but cosine below 0.5 shows under "Linked notes" with a
   `link` badge: it reached the top of the fused list through your own wiki-links. A note with

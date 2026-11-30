@@ -203,11 +203,11 @@ claude mcp add vault-search -- /abs/path/to/ask-your-library/.venv/bin/python /a
 
 | 欄位 | 是什麼 | 拿來做什麼 | 不要拿來 |
 |---|---|---|---|
-| `similarity` | 向量 cosine：對查詢；`/api/similar`、`vault_similar` 則是對目前這則筆記的一個 chunk（用它存好的向量）。教科書與演講搜尋原樣回報。vault 結果會再乘上資料夾與新近權重；`vault_search`、`/api/search`、chat 在查詢帶關係意圖（例如 treatment、治療）且該筆記的 extracted relations 有對應關係時，還會再乘 1.15，所以可能超過 1。舊的 `/api/search-textbooks` 端點會加上版本年份的小幅加分（最多 +0.025），有設定 source boost 的話也會加進去。 | 看語意上有多接近；排序純向量的清單。 | 判斷「找不到相關結果」。只靠全文撈到的列（精確藥名、劑量、縮寫）和從 wiki-link 圖撈到的列，cosine 天生偏低。 |
+| `similarity` | 向量 cosine：對查詢；`/api/similar`、`vault_similar` 則是對指定的那則筆記的一個 chunk（用它存好的向量）。教科書與演講搜尋原樣回報。vault 結果會再乘上資料夾與新近權重；`vault_search`、`/api/search`、chat 在查詢帶關係意圖（例如 treatment、治療）且該筆記的 extracted relations 有對應關係時，還會再乘 1.15，所以可能超過 1。舊的 `/api/search-textbooks` 端點會加上版本年份的小幅加分（最多 +0.025），有設定 source boost 的話也會加進去。 | 看語意上有多接近；排序純向量的清單。 | 判斷「找不到相關結果」。只靠全文撈到的列（精確藥名、劑量、縮寫）和從 wiki-link 圖撈到的列，cosine 天生偏低。 |
 | `rerank_score` | cross-encoder 的原始 logit，還沒加來源 prior（排序用的是 logit＋prior）。只有教科書搜尋、而且 GPU 重排真的有跑才有：GPU 被佔用或沒有 GPU 時就沒有這個欄位。 | 同一個查詢內排序。 | 跨查詢比較或當門檻：同一個 logit 在不同查詢代表的意思不同。 |
 | `retrieved_by`、`vector_rank`、`fts_rank`、`graph_rank` | 哪一路撈到這列（`vector`；`fts`＝全文／BM25；`graph`＝wiki-link；兩路都撈到就兩個都列），以及在各路的名次（從 1 起算）。hybrid 的名次是各路在去重前的 chunk 名次，vault 一則筆記沿用它排最前面那個 chunk 的標記；`/api/similar`、`vault_similar` 是筆記名次。`/api/search-textbooks` 的清單依加分後排序，所以 `vector_rank` 可能和列的位置不同。 | 分辨「精確詞命中」和「向量勉強搭上」：`fts`、`graph` 的列 cosine 再低也別丟。 | — |
 
-伺服器不依分數丟任何一列；有沒有找到相關內容，交給讀結果的人判斷（模型或你）。Obsidian plugin 的 0.5／0.7 cosine 分組只套在向量撈到的列；全文命中、有內容的連結筆記各自一組並加標記。`vault_search`、`vault_similar`、`textbook_search`、`lecture_search` 回傳的 Markdown 每列結尾標出來源（`via fts #1`、`via vector #2 + fts #1`），重排過的教科書列標 `reranked from #7`；logit 本身不放進模型讀的文字。
+伺服器不依分數丟任何一列；有沒有找到相關內容，交給讀結果的人判斷（模型或你）。Obsidian plugin 仍照 cosine 把每一列分組（0.7／0.5）；低於 0.5 的全文命中、有內容的連結筆記改放進自己的一組而不隱藏，這類列不論在哪一組都加標記。`vault_search`、`vault_similar`、`textbook_search`、`lecture_search` 回傳的 Markdown 每列結尾標出來源（`via fts #1`、`via vector #2 + fts #1`），重排過的教科書列標 `reranked from #7`；logit 本身不放進模型讀的文字。
 
 ---
 
