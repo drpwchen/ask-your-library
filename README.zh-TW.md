@@ -203,7 +203,7 @@ claude mcp add vault-search -- /abs/path/to/ask-your-library/.venv/bin/python /a
 
 | 欄位 | 是什麼 | 拿來做什麼 | 不要拿來 |
 |---|---|---|---|
-| `similarity` | 查詢與該列 embedding 的 cosine。vault 結果會再乘上資料夾與新近權重；舊的 `/api/search-textbooks` 端點會加上版本年份的小幅加分（最多 +0.025），有設定 source boost 的話也會加進去。 | 看語意上有多接近；排序純向量的清單。 | 判斷「找不到相關結果」。只靠全文撈到的列（精確藥名、劑量、縮寫）和從 wiki-link 圖撈到的列，cosine 天生偏低。 |
+| `similarity` | 查詢與該列 embedding 的 cosine。vault 結果會再乘上資料夾與新近權重；`/api/search`、`vault_search`、chat 在查詢帶關係意圖（例如 treatment、治療）且該筆記的 extracted relations 有對應關係時，還會再乘 1.15，所以可能超過 1；舊的 `/api/search-textbooks` 端點會加上版本年份的小幅加分（最多 +0.025），有設定 source boost 的話也會加進去。 | 看語意上有多接近；排序純向量的清單。 | 判斷「找不到相關結果」。只靠全文撈到的列（精確藥名、劑量、縮寫）和從 wiki-link 圖撈到的列，cosine 天生偏低。 |
 | `rerank_score` | cross-encoder 的原始 logit，還沒加來源 prior（排序用的是 logit＋prior）。只有教科書搜尋、而且 GPU 重排真的有跑才有：GPU 被佔用或沒有 GPU 時就沒有這個欄位。 | 同一個查詢內排序。 | 跨查詢比較或當門檻：同一個 logit 在不同查詢代表的意思不同。 |
 | `retrieved_by`、`vector_rank`、`fts_rank`、`graph_rank` | 哪一路撈到這列（`vector`；`fts`＝全文／BM25；`graph`＝wiki-link；兩路都撈到就兩個都列），以及在各路的名次（從 1 起算）。hybrid 的名次是各路在去重前的 chunk 名次；`/api/similar`、`vault_similar` 是筆記名次。 | 分辨「精確詞命中」和「向量勉強搭上」：`fts`、`graph` 的列 cosine 再低也別丟。 | — |
 

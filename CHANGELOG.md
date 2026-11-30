@@ -44,9 +44,9 @@ from, and the docs stop suggesting `similarity` as a cut-off.
 - Docstrings no longer describe `similarity` as a field clients are expected to threshold on.
 - **`similarity` is not a relevance threshold.** The 2.11.2 entry below says code reading
   `similarity` for "confidence or nothing found" logic works with hybrid search; that use is no
-  longer recommended. The number is unchanged (a cosine, under the vault's folder and recency
-  weights; `/api/search-textbooks` also adds its edition-year and source boosts, as before),
-  but full-text-only and graph rows score low on it by design. Use `retrieved_by` to
+  longer recommended. The number is unchanged (a cosine, under the vault's folder, recency and
+  relation weights; `/api/search-textbooks` also adds its edition-year and source boosts, as
+  before), but full-text-only and graph rows score low on it by design. Use `retrieved_by` to
   keep those rows; `rerank_score` (textbook + GPU only) orders within one query and is not
   comparable across queries. The server still drops no row by score.
 

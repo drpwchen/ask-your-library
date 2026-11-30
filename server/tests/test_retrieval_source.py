@@ -166,11 +166,13 @@ def _trow(i, book, text, vec):
 
 
 @pytest.fixture
-def tb_db(monkeypatch):
+def tb_db(monkeypatch, tmp_path):
+    # Its own temp database: never the configured TEXTBOOK_DB_PATH, which a
+    # developer's config may point at a real index.
     monkeypatch.setattr(mcp_server.ollama, "Client", _Emb)
-    path = mcp_server.TEXTBOOK_DB_PATH
-    shutil.rmtree(path, ignore_errors=True)
-    path.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "textbook_db"
+    path.mkdir()
+    monkeypatch.setattr(mcp_server, "TEXTBOOK_DB_PATH", path)
     db = lancedb.connect(str(path))
     rows = ([_trow(0, "BookBoth", "[B]\ndantrolene 25 mg qid, then titrate", BOTH_VEC)]
             + [_trow(i + 1, f"Book{i:02d}", "[B]\nspasticity general overview", _filler_vec(i))
