@@ -555,14 +555,8 @@ def format_textbook_markdown(results: list[dict], query: str, header: str = "tex
     if _found_off_vector(results):
         lines[1:1] = [SIM_LEGEND]
     for i, r in enumerate(results, 1):
-        loc = []
-        ps, pe = r.get("page_start", 0), r.get("page_end", 0)
-        pps, ppe = r.get("printed_page_start"), r.get("printed_page_end")
-        if pps:
-            # Cite the printed page; the PDF page follows so the passage can be found.
-            loc.append(f"p.{pps}-{ppe}" if ppe and ppe != pps else f"p.{pps}")
-        if ps:
-            loc.append(f"PDF p.{ps}-{pe}" if pe and pe != ps else f"PDF p.{ps}")
+        # Printed page first, then the PDF page (eval/boundary_check.py tests this rendering).
+        loc = PV.cite_location(r)
         loc.append(f"sim {_fmt_sim(r.get('similarity'))}")
         via = via_token(r)
         if via:

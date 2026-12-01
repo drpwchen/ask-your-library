@@ -129,6 +129,22 @@ def printed_label(manifest: dict | None, pdf_page: int) -> str:
     return manifest["page_labels"].get(int(pdf_page), "")
 
 
+def cite_location(r: dict) -> list[str]:
+    """The page part of a textbook citation: ``["p.12-13", "PDF p.22-23"]``.
+
+    The printed page comes first (that is what a reader cites); the PDF page follows so
+    the passage can be found. Either is left out when unknown. A span prints as a range,
+    so a passage that runs over a page break cites both pages."""
+    loc = []
+    ps, pe = r.get("page_start", 0), r.get("page_end", 0)
+    pps, ppe = r.get("printed_page_start"), r.get("printed_page_end")
+    if pps:
+        loc.append(f"p.{pps}-{ppe}" if ppe and ppe != pps else f"p.{pps}")
+    if ps:
+        loc.append(f"PDF p.{ps}-{pe}" if pe and pe != ps else f"PDF p.{ps}")
+    return loc
+
+
 def page_confidence(manifest: dict | None) -> str:
     return (manifest or {}).get("page_confidence") or PDF_ONLY
 

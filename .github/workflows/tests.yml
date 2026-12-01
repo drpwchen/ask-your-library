@@ -33,6 +33,11 @@ jobs:
       - name: Eval harness tests
         run: python eval/tests/test_eval_metrics.py
 
+      # A sentence over a page break must be cited with every printed page it is on.
+      # Stdlib + the chunker; the cross-file case is a known failure (prints XFAIL).
+      - name: Page-boundary check
+        run: python eval/boundary_check.py
+
       - name: Scope rules (pure part)
         run: python server/tests/test_scope.py
 

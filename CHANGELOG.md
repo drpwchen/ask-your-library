@@ -8,6 +8,33 @@ Versions before 2.6.0 were not tagged. `plugin/manifest.json` carries the Obsidi
 plugin's own version (2.6.0) and moves only when something inside `plugin/` changes,
 so it deliberately does not track these tags.
 
+## [Unreleased]
+
+### Added
+- **Page-boundary check (`eval/boundary_check.py`).** A two-file fixture book, chunked with the
+  indexer's own chunker, with each passage's citation rendered the way `textbook_search`
+  prints it. A passage that holds any part of a sentence must cite every printed page the
+  sentence is on. Two cases: a sentence over a page break inside one chapter file (must pass;
+  it does, cited as `p.1-2`), and a sentence that starts at the end of one chapter file and
+  ends at the top of the next (**known failure**, reported as `XFAIL`). `eval/smoke.py` runs
+  it each night without the server (`--no-boundary-check` skips it); a must-pass case that
+  fails fails the run, the known failure does not. Also a CI step and
+  `server/tests/test_cross_file_boundary.py` (strict `xfail`, so a fix flips it red until
+  the mark is removed). Suggested by a reader on r/Rag.
+
+### Changed
+- The page part of a textbook citation is built by `provenance.cite_location()`; the output
+  of `textbook_search` and `lecture_search` is unchanged.
+
+### Known limitation (measured, not fixed)
+- Chapter files are chunked one by one, so a sentence that runs over a chapter-file boundary
+  is split into two passages, each citing only its own printed page. On the author's corpus
+  a heuristic (file ends without sentence punctuation, next file starts lower-case) finds 153
+  such boundaries in 28 books; four checked by hand were all real, and none had a passage
+  holding the whole sentence. The likely fix is in the splitter (cut at the heading line, not
+  at the top of its page); it would change the chunks of the affected books, so it waits for a
+  re-split, a re-index and a re-run of the evaluation.
+
 ## [3.5.0] — 2026-11-30 — Vault full-text search that matches Chinese terms; the sidebar follows the retrieval setting
 
 ### Added

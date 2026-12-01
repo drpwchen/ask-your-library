@@ -110,6 +110,13 @@ lines. Without markers a source still indexes, but its hits carry no page number
 warns). Text before the first marker of a chapter file gets that file's `pdf_page_start`
 from the manifest, when there is one.
 
+Each chapter file is chunked on its own. A sentence that runs over a page break inside one
+file stays in one chunk and is cited as a range (`p.12-13`). A sentence that starts at the
+end of one chapter file and ends at the top of the next is split into two chunks, each
+citing only its own page: a known limitation, checked by `eval/boundary_check.py`. A splitter
+that cuts at the heading line, rather than at the top of the page the heading is on, keeps
+such a sentence in one file.
+
 ### `_manifest.json` (optional)
 
 Written by textbook-to-note `convert.py --resplit` (`T2N_SPLIT_MANIFEST=1`) into the book

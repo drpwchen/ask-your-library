@@ -12,6 +12,11 @@ regression run would only report a week later:
 A reranker skipped only because another job holds the GPU is retried once after
 --retry-wait seconds, then reported as a warning, not a failure.
 
+It also runs the page-boundary check (eval/boundary_check.py) on a built-in two-file
+fixture, without the server: a sentence that runs over a page break must be cited with
+every printed page it is on. A known failure prints XFAIL and does not fail the run; a
+must-pass case that fails does. --no-boundary-check skips it.
+
 Queries live in a private JSON file (they name your own notes and courses):
 
     [{"tool": "textbook_search", "query": "...", "expect": "BookFolder"},
@@ -95,6 +100,25 @@ def check(q: dict, a: argparse.Namespace, key: str | None) -> tuple[str, str]:
     return "ok", f"textbook_search: ok ({entry.get('retrieval')}, rerank {rr.get('start', '-')})"
 
 
+def boundary_results() -> list[tuple[str, str]]:
+    """eval/boundary_check.py as (status, message) rows: pass -> ok, xfail stays xfail
+    (known failure, not counted), xpass -> warn (drop the known-failure mark), fail -> fail."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import boundary_check
+        rows = boundary_check.run_checks()
+    except Exception as e:  # noqa: BLE001 — a broken check is a failure, not a crash
+        return [("fail", f"boundary: check could not run: {type(e).__name__}: {e}")]
+    status = {"pass": "ok", "fail": "fail", "xfail": "xfail", "xpass": "xpass"}
+    out = []
+    for r in rows:
+        msg = f"boundary {r['name']}: {r['message']}"
+        if r["status"] == "xpass":
+            msg += " (known failure now passes: remove the mark in boundary_check.CASES)"
+        out.append((status[r["status"]], msg))
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--queries", required=True)
@@ -106,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-expect-rerank", dest="expect_rerank", action="store_false")
     p.add_argument("--timeout", type=float, default=120.0, help="per call; reranker cold start is 10-35 s")
     p.add_argument("--retry-wait", type=float, default=300.0)
+    p.add_argument("--no-boundary-check", dest="boundary_check", action="store_false",
+                   help="skip the offline page-boundary check (eval/boundary_check.py)")
     a = p.parse_args(argv)
 
     key = Path(a.api_key_file).expanduser().read_text().strip() if a.api_key_file else None
@@ -116,13 +142,18 @@ def main(argv: list[str] | None = None) -> int:
         results = [check(q, a, key) if s == "lease" else (s, m)
                    for q, (s, m) in zip(queries, results)]
 
+    if a.boundary_check:
+        results += boundary_results()
+
     fails = 0
     for status, msg in results:
-        if status == "lease":
+        if status in ("lease", "xpass"):
             status = "warn"
         fails += status == "fail"
         print(f"[smoke] {status.upper():4} {msg}")
-    print(f"[smoke] {len(results) - fails}/{len(results)} passed")
+    known = sum(s == "xfail" for s, _ in results)
+    print(f"[smoke] {len(results) - fails - known}/{len(results)} passed"
+          + (f", {known} known failure(s)" if known else ""))
     return 1 if fails else 0
 
 
