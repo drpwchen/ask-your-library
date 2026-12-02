@@ -28,6 +28,8 @@ import os
 import re
 import shlex
 import subprocess
+import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
@@ -88,27 +90,48 @@ def split_command(cmd: str) -> list[str]:
             for t in shlex.split(cmd, posix=False)]
 
 
+def split_rewrite_output(text: str, n: int) -> tuple[list[str], list[str]]:
+    """(phrasings, terms) from a rewrite command's output. A line `terms: a | b | c` carries
+    literal terms for the lexical sweep; every other line is one phrasing."""
+    phrasing_lines, terms = [], []
+    for ln in text.splitlines():
+        m = re.match(r"^\s*terms?\s*[:：]\s*(.*)$", ln, re.IGNORECASE)
+        if m:
+            terms += [t for t in re.split(r"[|;]", m.group(1))]
+        else:
+            phrasing_lines.append(ln)
+    return parse_rewrites(chr(10).join(phrasing_lines), n), terms
+
+
 def rewrite_queries(question: str, n: int, cmd: str, timeout: float = 60.0) -> tuple[list[str], str | None]:
     """Phrasings from the configured rewrite command: it gets the question on stdin
     (and VAULT_SEARCH_REWRITE_N in its environment) and prints one phrasing per line.
     Returns (phrasings, note); a failure yields ([], reason) — the search then runs on
     the question alone, never fails because of the rewriter."""
+    out, _terms, note = rewrite_with_terms(question, n, cmd, timeout)
+    return out, note
+
+
+def rewrite_with_terms(question: str, n: int, cmd: str,
+                       timeout: float = 60.0) -> tuple[list[str], list[str], str | None]:
+    """rewrite_queries plus the literal terms the command printed on `terms:` lines:
+    (phrasings, terms, note)."""
     if not cmd.strip():
-        return [], "no rewrite command configured (VAULT_SEARCH_REWRITE_CMD)"
+        return [], [], "no rewrite command configured (VAULT_SEARCH_REWRITE_CMD)"
     try:
         argv = split_command(cmd)
         env = dict(os.environ, VAULT_SEARCH_REWRITE_N=str(n), PYTHONIOENCODING="utf-8")
         p = subprocess.run(argv, input=question.encode("utf-8"), capture_output=True,
                            timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
-        return [], f"rewrite command timed out after {timeout:.0f}s"
+        return [], [], f"rewrite command timed out after {timeout:.0f}s"
     except (OSError, ValueError) as e:
-        return [], f"rewrite command failed to start: {type(e).__name__}: {str(e)[:120]}"
+        return [], [], f"rewrite command failed to start: {type(e).__name__}: {str(e)[:120]}"
     if p.returncode != 0:
         tail = p.stderr.decode("utf-8", errors="replace").strip()[-160:]
-        return [], f"rewrite command exited {p.returncode}: {tail}"
-    out = parse_rewrites(p.stdout.decode("utf-8", errors="replace"), n)
-    return (out, None) if out else ([], "rewrite command printed no phrasings")
+        return [], [], f"rewrite command exited {p.returncode}: {tail}"
+    out, terms = split_rewrite_output(p.stdout.decode("utf-8", errors="replace"), n)
+    return (out, terms, None) if out else ([], terms, "rewrite command printed no phrasings")
 
 
 # --------------------------------------------------------------------------- candidates
@@ -173,7 +196,8 @@ def normalize_passage(r: dict, corpus: str) -> dict:
 
 def vault_unit(file: str, section: str) -> tuple:
     """A vault note's unit: the file and the top-level heading of the section."""
-    return ("vault", file, (section or "").split(" > ")[0].strip())
+    top = unicodedata.normalize("NFKC", (section or "").split(" > ")[0])
+    return ("vault", file, " ".join(top.split()))
 
 
 def normalize_vault(r: dict, part: dict | None = None) -> dict:
@@ -250,6 +274,8 @@ def merge_units(ordered: list[dict]) -> list[dict]:
             continue
         first["n_parts"] += 1
         first["_hits"] |= set(c["hits"])
+        if c.get("n_terms", 0) > first.get("n_terms", 0):
+            first["n_terms"], first["matched"] = c["n_terms"], c["matched"]
         label = " ".join(x for x in (c.get("section"), c.get("pages")) if x)
         if label and label not in first["also"]:
             first["also"].append(label)
@@ -286,14 +312,17 @@ def _search_corpus(fn: Callable[[str], list[dict]], queries: list[str], corpus: 
 def collect(question: str, queries: list[str], searchers: dict[str, Callable[[str], list[dict]]], *,
             n_results: int = DEFAULT_N, scorer: Callable[[str, list[str]], list[float]] | None = None,
             prior: Callable[[dict], float] | None = None, merge: bool = True,
-            parallel: bool = True, pool_per_corpus: int | None = None) -> dict:
+            parallel: bool = True, pool_per_corpus: int | None = None,
+            extras: Callable[[], tuple[list[dict], list[str]]] | None = None) -> dict:
     """Run every phrasing in every corpus, fuse, rerank, merge by unit, cut.
 
     `searchers[corpus](phrasing)` returns that corpus's candidates (normalize_* dicts),
     best first, and raises CorpusUnavailable when the corpus cannot be searched. The corpora
     are searched on one thread each when `parallel`. `scorer(question, docs)` returns one
     cross-encoder score per doc, or raises; it gets at most MAX_POOL docs per call.
-    `merge=False` keeps every passage as its own entry (the older behaviour).
+    `merge=False` keeps every passage as its own entry (the older behaviour). `extras()` returns
+    (candidates, notes) found some other way (the lexical sweep); it runs beside the searches, and
+    its candidates are scored with the pool but are not cut to the per-corpus pool size.
     Returns {"results", "rrf_order", "notes", "per_corpus", "reranked", "n_candidates", "n_units"}.
     """
     n_results = max(1, min(int(n_results), MAX_N))
@@ -303,19 +332,39 @@ def collect(question: str, queries: list[str], searchers: dict[str, Callable[[st
     pool: list[dict] = []
     per_corpus: dict[str, dict] = {}
     active = [(c, searchers[c]) for c in CORPORA if searchers.get(c) is not None]
-    if parallel and len(active) > 1:
-        with ThreadPoolExecutor(max_workers=len(active)) as ex:
+
+    def run_extras():
+        try:
+            return extras()
+        except Exception as e:  # noqa: BLE001 — the sweep is an addition, never a reason to fail
+            return [], [f"lexical sweep failed ({type(e).__name__}: {str(e)[:120]})"]
+
+    extra_cands: list[dict] = []
+    t_search = time.time()
+    if parallel and len(active) + bool(extras) > 1:
+        with ThreadPoolExecutor(max_workers=len(active) + 1) as ex:
+            fut = ex.submit(run_extras) if extras else None
             done = list(ex.map(lambda cf: _search_corpus(cf[1], queries, cf[0]), active))
+            if fut:
+                extra_cands, xnotes = fut.result()
+                notes += xnotes
     else:
         done = [_search_corpus(fn, queries, corpus) for corpus, fn in active]
+        if extras:
+            extra_cands, xnotes = run_extras()
+            notes += xnotes
+    search_ms = int((time.time() - t_search) * 1000)
     for (corpus, _fn), (fused, failures, cnotes) in zip(active, done):
         notes += cnotes
         if fused is None:
             continue
         per_corpus[corpus] = {"candidates": len(fused), "failures": failures}
         pool += fused[:pool_n]
+    if extra_cands:
+        pool += extra_cands
 
     reranked = False
+    t_rerank = time.time()
     if scorer is not None and len(pool) > 1:
         try:
             docs = [rerank_doc(c) for c in pool]
@@ -332,12 +381,14 @@ def collect(question: str, queries: list[str], searchers: dict[str, Callable[[st
             reranked = True
         except Exception as e:  # noqa: BLE001 — soft, like every other reranker use
             notes.append(f"not reranked ({type(e).__name__}: {str(e)[:120]})")
+    rerank_ms = int((time.time() - t_rerank) * 1000) if reranked else 0
     rrf_order = sorted(pool, key=lambda c: -c["rrf"])
     ordered = sorted(pool, key=lambda c: (-c["final"], -c["rrf"])) if reranked else rrf_order
     units = merge_units(ordered) if merge else ordered
     return {"results": units[:n_results], "rrf_order": rrf_order, "notes": notes,
             "per_corpus": per_corpus, "reranked": reranked, "n_candidates": len(pool),
-            "n_units": len(units)}
+            "n_units": len(units), "n_lexical": len(extra_cands),
+            "rerank_ms": rerank_ms, "search_ms": search_ms}
 
 
 # --------------------------------------------------------------------------- rendering
@@ -379,11 +430,16 @@ def render(question: str, queries: list[str], out: dict, *, roots: dict[str, str
             if r.get("pages"):
                 head += f" · {r['pages']}"
         head += f" · hit {r['n_hits']}/{len(queries)}"
+        if r.get("n_terms"):
+            head += f" · {r['n_terms']} terms"
         lines.append(head)
         lines.append(f"   ({r['file']})")
         prov = describe(r) if describe else ""
         if prov:
             lines.append(f"   source: {prov}")
+        if r.get("matched"):
+            lines.append("   matched: " + ", ".join(r["matched"][:6])
+                         + (f", +{len(r['matched']) - 6} more" if len(r["matched"]) > 6 else ""))
         also = r.get("also") or []
         if also:
             lines.append("   also in this file: " + "; ".join(also[:4])

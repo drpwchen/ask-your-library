@@ -33,6 +33,17 @@ so it deliberately does not track these tags.
   listed on its own across the single-corpus tools). `corpora` limits the search; a corpus that does
   not exist here is skipped with a note, and an unavailable reranker falls back to the fused order
   with a note, as the other tools do.
+- **Lexical sweep for `broad_search`: `terms`.** A call may list up to 25 words a relevant passage
+  would literally contain (`terms`, or a `terms: a | b | c` line printed by the rewrite command; the
+  example command prints one). ripgrep scans the textbook, lecture and vault folders for them
+  (fixed strings, case-insensitive; a short abbreviation only as a whole word; about 1 s for 25 terms
+  over 600 MB when the files are cached), the 300 files that match the most terms are cut into windows
+  around their first hits, and the cross-encoder scores each window against the question together
+  with the semantic candidates. Only files the index holds and a search would show count (not a
+  superseded edition, in the vault scope, not a cowork copy). It needs `rg` on PATH or
+  `VAULT_SEARCH_RG`; without it the call says so and runs without the sweep. A scan that is not done
+  after `VAULT_SEARCH_LEXICAL_TIMEOUT` seconds (default 30; a corpus not read since the disk cache
+  was dropped can take a minute) keeps what it found and says so.
 - **`VAULT_SEARCH_REWRITE_CMD`** (optional): when a `broad_search` call carries no `queries`, this
   command writes the phrasings. It receives the question on stdin and prints one phrasing per line
   (`VAULT_SEARCH_REWRITE_N` of them, default 8; `VAULT_SEARCH_REWRITE_TIMEOUT`, default 60 s); no

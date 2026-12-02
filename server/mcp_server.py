@@ -107,6 +107,7 @@ import table_units as TU
 import lecture_meta
 import reranker as RR
 import broad_search as BS
+import lexical_sweep as LX
 
 def _is_cowork_path(s: str) -> bool:
     """Check if a book name, folder, or file path matches cowork exclusion patterns."""
@@ -797,7 +798,10 @@ BROAD_TOOL = {
         "textbook_search, lecture_search and vault_search over and over. Put your own phrasings in `queries` "
         "(5-10 is good: English terms and Chinese wording, lay words and technical terms, synonyms, the "
         "underlying conditions, mechanisms, management). Without `queries` the server writes the phrasings itself "
-        "when a rewrite command is configured. Excerpts are short; open the file for the full text."),
+        "when a rewrite command is configured. Put the words a relevant passage would literally contain in `terms` "
+        "(English terms, eponyms, abbreviations, Traditional Chinese terms) to also scan every file for them: that "
+        "reaches passages semantic search ranks low. A chapter or vault section is listed once, with an `also in "
+        "this file` line; excerpts are short and start at the match, open the file for the full text."),
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -816,6 +820,12 @@ BROAD_TOOL = {
             "scope": {"type": "string", "description": "Optional: vault scope, as for vault_search."},
             "corpus_type": {"type": "string",
                             "description": "Optional: restrict the textbook part to one source type, e.g. 'guideline'."},
+            "terms": {"type": "array", "items": {"type": "string"},
+                      "description": (f"Optional: up to {LX.MAX_TERMS} words a relevant passage would literally contain "
+                                      "(English terms, eponyms, abbreviations, synonyms, Traditional Chinese terms; 1-4 words "
+                                      "each, specific, not 'treatment' or 'pain' alone). Every file that contains them is "
+                                      "scanned for (case-insensitive, needs ripgrep on the server), the best "
+                                      f"{LX.MAX_UNITS} files join the candidates. Reaches passages semantic search ranks low.")},
         },
         "required": ["question"],
     },
@@ -1871,6 +1881,99 @@ def _vault_search(arguments: dict, ctx: dict | None = None) -> str:
     ))
 
 
+def _lexical_accepts(corpus: str, corpus_type: str | None, scope: str | None) -> dict[str, dict]:
+    """What the lexical sweep may show of one corpus: {file: info} for every file the index
+    holds that a search of that corpus would show too (not a superseded edition, in the vault
+    scope, not a cowork copy). Read from the parents table: one pass, about 0.1 s."""
+    if corpus == "vault":
+        db = open_db()
+        if VPARENTS_TABLE not in db.table_names():
+            raise BS.CorpusUnavailable("vault index missing")
+        try:
+            sc, smap, _where = resolve_scope({"scope": scope} if scope else {})
+        except ScopeRefused as e:
+            raise BS.CorpusUnavailable(str(e)[:160]) from None
+        t = db.open_table(VPARENTS_TABLE)
+        df = t.search().select(["file", "note", "folder"]).limit(t.count_rows()).to_pandas().drop_duplicates("file")
+        out = {}
+        for f, note, folder in zip(df["file"], df["note"], df["folder"]):
+            f, note, folder = _clean(str(f)), _clean(str(note)), _clean(str(folder or ""))
+            if _is_cowork_path(f or note) or _is_cowork_path(folder) or not S.folder_in_scope(folder, sc, smap):
+                continue
+            out[f.replace("\\", "/")] = {"title": note, "folder": folder, "raw": {"file": f, "note": note}}
+        return out
+    _chunks, parents = get_corpus_tables(corpus)
+    if parents is None:
+        raise BS.CorpusUnavailable(f"{corpus} index missing")
+    names = set(parents.schema.names)
+    cols = [c for c in ("file", "book", "edition", "year", "tier") if c in names]
+    df = parents.search().select(cols).limit(parents.count_rows()).to_pandas().drop_duplicates("file")
+    meta = books_meta.load(BOOKS_META_PATH) if corpus == "textbook" else {}
+    out = {}
+    for rec in df.to_dict("records"):
+        rec = {k: (None if v != v else v) for k, v in rec.items()}      # NaN -> None
+        f = _clean(str(rec.get("file", ""))).replace("\\", "/")
+        raw = {"file": f, "book": _clean(str(rec.get("book") or ""))}
+        for k in ("edition", "year", "tier"):
+            if rec.get(k) is not None:
+                raw[k] = int(rec[k]) if k in ("year", "tier") else rec[k]
+        if _is_cowork_path(raw["book"]) or _is_cowork_path(f):
+            continue
+        if corpus == "textbook":
+            books_meta.annotate([raw], meta)
+            _index_meta_fallback([raw])
+            if not books_meta.visible(raw, False, corpus_type):
+                continue
+        elif f == lecture_meta.META_FILENAME or f.endswith("/" + lecture_meta.META_FILENAME):
+            continue
+        out[f] = {"title": raw["book"], "raw": raw}
+    return out
+
+
+def _lexical_extras(terms: list[str], wanted: list[str], corpus_type: str | None, scope: str | None):
+    """The `extras` callable of BS.collect: ripgrep the terms over the corpus folders, keep the
+    best LX.MAX_UNITS files, return their windows as candidates (plus notes)."""
+    def run():
+        t0 = time.time()
+        rg = LX.find_rg()
+        if rg is None:
+            return [], ["lexical sweep skipped: ripgrep not found (put `rg` on PATH or set VAULT_SEARCH_RG)"]
+        roots = {}
+        if "textbook" in wanted:
+            roots["textbook"] = textbook_corpus_root()
+        if "lecture" in wanted and lecture_enabled():
+            roots["lecture"] = textbook_corpus_root(LECTURE_DB_PATH)
+        if "vault" in wanted and VAULT_PATH is not None:
+            roots["vault"] = str(VAULT_PATH)
+        notes, hits, accepts = [], {}, {}
+        for corpus, root in roots.items():
+            if not root or not Path(root).is_dir():
+                notes.append(f"lexical sweep: {corpus} not scanned (corpus folder unknown here)")
+                continue
+            try:
+                accepts[corpus] = _lexical_accepts(corpus, corpus_type, scope)
+                found, complete = LX.scan(root, terms, rg)
+                if not complete:
+                    notes.append(f"lexical sweep: {corpus} scan stopped after {LX.SCAN_TIMEOUT:.0f} s, "
+                                 "its matches are incomplete (the next call is faster: the files are cached by then)")
+            except BS.CorpusUnavailable as e:
+                notes.append(f"lexical sweep: {corpus} not scanned ({e})")
+                continue
+            except Exception as e:  # noqa: BLE001 — ripgrep timeout, unreadable folder ...
+                notes.append(f"lexical sweep: {corpus} not scanned ({type(e).__name__}: {str(e)[:120]})")
+                continue
+            hits[corpus] = {f: d for f, d in found.items() if f in accepts[corpus]}
+        kept = LX.cut(hits)
+        cands = [c for corpus, h in kept.items()
+                 for c in LX.candidates(corpus, roots[corpus], terms, h, accepts[corpus].get)]
+        n_files = sum(len(h) for h in kept.values())
+        notes.append(f"lexical sweep: {len(terms)} terms matched {sum(len(h) for h in hits.values())} files, "
+                     f"{n_files} kept ({', '.join(f'{len(h)} {c}' for c, h in kept.items() if h) or 'none'}), "
+                     f"{time.time() - t0:.1f} s")
+        return cands, notes
+    return run
+
+
 def _broad_search(arguments: dict, ctx: dict | None = None) -> str:
     """broad_search: one call, every corpus, every phrasing, one reranked list (see broad_search.py)."""
     t0 = time.time()
@@ -1888,11 +1991,13 @@ def _broad_search(arguments: dict, ctx: dict | None = None) -> str:
     queries = BS.clean_queries(question, [_clean(q) for q in (arguments.get("queries") or []) if isinstance(q, str)])
     notes: list[str] = []
     rewrite_ms = None
+    terms = LX.clean_terms(arguments.get("terms"))
     if len(queries) == 1 and arguments.get("rewrite", True) and BROAD_REWRITE_CMD:
         tr = time.time()
-        rew, note = BS.rewrite_queries(question, BROAD_REWRITE_N, BROAD_REWRITE_CMD, BROAD_REWRITE_TIMEOUT)
+        rew, rterms, note = BS.rewrite_with_terms(question, BROAD_REWRITE_N, BROAD_REWRITE_CMD, BROAD_REWRITE_TIMEOUT)
         rewrite_ms = int((time.time() - tr) * 1000)
         queries = BS.clean_queries(question, rew)
+        terms = LX.clean_terms(terms + rterms)
         if note:
             notes.append(note)
     elif len(queries) == 1 and not BROAD_REWRITE_CMD:
@@ -1940,7 +2045,9 @@ def _broad_search(arguments: dict, ctx: dict | None = None) -> str:
     def prior(c):
         return _source_prior(c["raw"]) if c["corpus"] == "textbook" else 0.0
 
-    out = BS.collect(question, queries, searchers, n_results=n, scorer=scorer, prior=prior,
+    extras = (_lexical_extras(terms, wanted, corpus_type, arguments.get("scope"))
+              if terms and arguments.get("lexical", True) else None)
+    out = BS.collect(question, queries, searchers, n_results=n, scorer=scorer, prior=prior, extras=extras,
                      merge=bool(arguments.get("merge_units", True)),
                      parallel=bool(arguments.get("parallel", True)), pool_per_corpus=pool_per_corpus)
     out["notes"] = notes + out["notes"]
@@ -1959,7 +2066,9 @@ def _broad_search(arguments: dict, ctx: dict | None = None) -> str:
     _log(_search_logger, {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "tool": "broad_search", "query": question,
         "queries": queries, "n_requested": n, "n_returned": len(out["results"]),
-        "n_candidates": out["n_candidates"], "n_units": out.get("n_units"), "per_corpus": out["per_corpus"], "reranked": out["reranked"],
+        "n_candidates": out["n_candidates"], "n_units": out.get("n_units"), "n_terms": len(terms),
+        "n_lexical": out.get("n_lexical"), "search_ms": out.get("search_ms"),
+        "rerank_ms": out.get("rerank_ms"), "per_corpus": out["per_corpus"], "reranked": out["reranked"],
         "notes": out["notes"], "rewrite_ms": rewrite_ms, "latency_ms": int((time.time() - t0) * 1000),
         "top_files": [r["file"] for r in out["results"][:5]]}, ctx)
     return text
