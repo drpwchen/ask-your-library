@@ -91,7 +91,7 @@ Obsidian 內建搜尋是字面比對——它找你打的字。但你幾個月�
 - **`scoring.py`** 對原始向量結果重新排序，可選的**路徑加權**（讓你更信任某些資料夾）、**時近性**（新筆記排前面）、**關係**加權。
 - **`ppr.py`** 用 **Personalized PageRank** 在 `[[wiki-link]]` 圖上排序筆記——HippoRAG / LinearRAG 風格的 random walk with restart。它驅動 **Related Notes** 與多跳的**查詢擴展**（以語意搜尋的 top 命中為種子做隨機遊走），找出純向量相似度漏掉的相關筆記。在作者的 vault 上，相較於樸素的 1-hop／共享連結擴展，sparse-bridge recall@10 從 ~60% 提升到 ~84%。
 - **`api_server.py`** 服務 plugin：語意搜尋、找相似、單篇重新索引，以及對話（含檢索增強的 context）。
-- **`mcp_server.py`** 把同一套搜尋以 MCP 工具開給 Claude Code 等：`vault_search`、`vault_related`、`vault_similar`、`vault_stats`、`textbook_search`（設定了演講語料時再加 `lecture_search`）。
+- **`mcp_server.py`** 把同一套搜尋以 MCP 工具開給 Claude Code 等：`vault_search`、`vault_related`、`vault_similar`、`vault_stats`、`textbook_search`（設定了演講語料時再加 `lecture_search`），另有 `broad_search`：一次呼叫就把同一個問題的多種問法跑過三個語料。
 - **選用 add-on：** 第二份長文**參考語料**（`textbook_indexer_v3.py`，parent-child 切塊、混合檢索、可選重排）與 `[[wikilink]]` + 實體的**知識圖譜**（`graph_builder.py`）。
 
 ---
@@ -168,6 +168,8 @@ claude mcp add vault-search -- C:\path\to\ask-your-library\.venv\Scripts\python.
 要填 **Step 0 那個 venv 裡 Python 的絕對路徑**（在啟用的 venv 裡跑 `python -c "import sys; print(sys.executable)"` 就會印出來）。MCP client 是自己啟動 server、不經過你的 shell：那裡的 `python` 可能是另一個沒裝 `lancedb` 的直譯器，server 就會連不上。
 
 之後 Claude Code（或任何 MCP client）就能呼叫 `vault_search`、`vault_related`、`vault_similar`、`vault_stats`、`textbook_search`，以及（若你有索引演講語料）`lecture_search`，全部背後共用同一份地端索引、Personalized PageRank 擴展與重新排序。
+
+**一次撈完一個主題：`broad_search`。** 請模型「列出 X 的所有標準」時，它常常把 `textbook_search`、`lecture_search`、`vault_search` 輪流叫很多次，每次只換一種問法。`broad_search` 把這個迴圈收成一次呼叫：給 `question`，再視需要給 `queries`（其他問法：英文術語與中文說法、口語與術語，最多 12 句）。每句問法都會在每個存在的語料裡搜；各語料的排名用 reciprocal rank 合併；若有設定 reranker，合併後的候選會依原問題用 cross-encoder 重新打分（沒設就維持合併順序，回覆裡會註明）；最後回傳一份清單（`n_results`，預設 40，上限 100），每筆有語料、檔案、位置、被幾句問法找到、以及一小段摘錄（`excerpt_chars`，預設 300，要看全文請開檔）。沒給 `queries` 時，設定 `VAULT_SEARCH_REWRITE_CMD`，伺服器就向該指令要問法：它從 stdin 收到問題、每行印一句問法；`examples/rewrite_queries_anthropic.py` 是一個現成的（問題會送出本機，含病人資料的別用）。大索引上一次呼叫要幾十秒：每句問法約搜三次。
 
 **如果你會同時開好幾個 session，改註冊 `mcp_thin.py`。** 每個 `mcp_server.py` session 都會自己開一份索引。在作者機器上實測：剛啟動 105 MB，跑完一次 `vault_search` 是 367 MB，跑完一次 `textbook_search`（會載入 tokenizer 與 parent map）則來到 2.2 GB——同時開幾個 session，一份索引就要吃掉好幾 GB。`mcp_thin.py` 是只用標準函式庫的轉發 client，把工具呼叫轉給正在跑的 `api_server.py`，由它獨自持有索引：
 

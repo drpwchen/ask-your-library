@@ -21,6 +21,23 @@ so it deliberately does not track these tags.
   fails fails the run, the known failure does not. Also a CI step and
   `server/tests/test_cross_file_boundary.py` (strict `xfail`, so a fix flips it red until
   the mark is removed). Suggested by a reader on r/Rag.
+- **`broad_search` MCP tool (and the same call over `/api/mcp/call`).** One call takes the
+  `question` plus an optional `queries` list of phrasings (Chinese or English, lay or technical
+  words; up to 12), searches every phrasing in the textbook, lecture and vault corpora, fuses each
+  corpus's rankings by reciprocal rank (a passage several phrasings find outranks one that a single
+  phrasing found first), re-scores the pooled candidates against the original question with the
+  local cross-encoder when it is configured, and returns one list: corpus, file, location, how many
+  phrasings found it, and a short excerpt (`excerpt_chars`, default 300). Models that were asked to
+  "list everything about X" used to call the three single-corpus tools a dozen times with one phrasing
+  each; this replaces the loop. `n_results` is the list length (default 40, max 100: about what a model
+  listed on its own across the single-corpus tools). `corpora` limits the search; a corpus that does
+  not exist here is skipped with a note, and an unavailable reranker falls back to the fused order
+  with a note, as the other tools do.
+- **`VAULT_SEARCH_REWRITE_CMD`** (optional): when a `broad_search` call carries no `queries`, this
+  command writes the phrasings. It receives the question on stdin and prints one phrasing per line
+  (`VAULT_SEARCH_REWRITE_N` of them, default 8; `VAULT_SEARCH_REWRITE_TIMEOUT`, default 60 s); no
+  shell is involved, and a failing command only means the question is searched alone.
+  `examples/rewrite_queries_anthropic.py` is a ready command that asks a small model.
 
 ### Changed
 - The page part of a textbook citation is built by `provenance.cite_location()`; the output
@@ -34,6 +51,18 @@ so it deliberately does not track these tags.
   holding the whole sentence. The likely fix is in the splitter (cut at the heading line, not
   at the top of its page); it would change the chunks of the affected books, so it waits for a
   re-split, a re-index and a re-run of the evaluation.
+
+### Measured (recall only, the author's library, 18 broad questions, one blind judge)
+- One call at the default length (40 passages, about 36 sections) found 0.34 of the relevant
+  sections on the 10 questions where a model also searched with the single-corpus tools (0.52)
+  or with grep (0.53); on those 10 it was lower than the model's own repeated searching in 10 of 10
+  (tools) and 8 of 10 (grep). A model that made that one call and listed its picks used about 1/40 of the tokens (23k against 0.9M). Longer lists
+  helped: 3 questions went from 0.33 at 40 passages to 0.50 at 100.
+- Phrasings written by a small model and by the calling model found about the same (0.41 and 0.44 at
+  the same list length; 9 of 18 questions higher, 5 lower for the calling model).
+- Reranking against the question raised recall over the fused order alone (0.41 against 0.31, 14
+  questions higher, 3 lower).
+- A call takes about 40 s on a large index (three searches per phrasing, run in sequence).
 
 ## [3.5.0] — 2026-11-30 — Vault full-text search that matches Chinese terms; the sidebar follows the retrieval setting
 

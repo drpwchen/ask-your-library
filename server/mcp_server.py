@@ -98,6 +98,7 @@ from config import (
     RERANK_GUIDELINE_PRIOR, RERANK_YEAR_PRIOR, VAULT_EXCERPT_CHARS,
     VAULT_RETRIEVAL, VAULT_FTS_COLUMN, VAULT_SECTIONS_PER_NOTE,
     VAULT_NGRAM_COLUMN, VAULT_PATH, NO_VAULT_MESSAGE,
+    BROAD_REWRITE_CMD, BROAD_REWRITE_N, BROAD_REWRITE_TIMEOUT,
 )
 import scope as S
 import books_meta
@@ -105,6 +106,7 @@ import provenance as PV
 import table_units as TU
 import lecture_meta
 import reranker as RR
+import broad_search as BS
 
 def _is_cowork_path(s: str) -> bool:
     """Check if a book name, folder, or file path matches cowork exclusion patterns."""
@@ -784,6 +786,41 @@ LECTURE_TOOL = {
 
 if lecture_enabled():
     TOOLS.append(LECTURE_TOOL)
+
+BROAD_TOOL = {
+    "name": "broad_search",
+    "description": (
+        "Collect EVERYTHING relevant to one question in a single call: searches the textbooks, the lecture notes "
+        "and the vault with every phrasing you give, fuses the rankings, re-scores the pool against your question "
+        "with the local cross-encoder, and returns ONE list of passages (corpus, file, location, short excerpt). "
+        "Use it first for 'list all / which / what are the criteria for ...' questions, instead of calling "
+        "textbook_search, lecture_search and vault_search over and over. Put your own phrasings in `queries` "
+        "(5-10 is good: English terms and Chinese wording, lay words and technical terms, synonyms, the "
+        "underlying conditions, mechanisms, management). Without `queries` the server writes the phrasings itself "
+        "when a rewrite command is configured. Excerpts are short; open the file for the full text."),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string",
+                         "description": "The question as the user asked it. The final list is ranked against this text."},
+            "queries": {"type": "array", "items": {"type": "string"},
+                        "description": f"Optional: more search phrasings, up to {BS.MAX_QUERIES} (Chinese, English, mixed). Each is searched in every corpus."},
+            "n_results": {"type": "integer", "default": BS.DEFAULT_N,
+                          "description": f"Length of the returned list (default {BS.DEFAULT_N}, max {BS.MAX_N})."},
+            "corpora": {"type": "array", "items": {"type": "string", "enum": list(BS.CORPORA)},
+                        "description": "Optional: search only these corpora. Default: all that exist."},
+            "excerpt_chars": {"type": "integer", "default": BS.EXCERPT_CHARS,
+                              "description": f"Excerpt length per passage (default {BS.EXCERPT_CHARS})."},
+            "rewrite": {"type": "boolean",
+                        "description": "When no `queries` are given: let the server write phrasings (default true if configured)."},
+            "scope": {"type": "string", "description": "Optional: vault scope, as for vault_search."},
+            "corpus_type": {"type": "string",
+                            "description": "Optional: restrict the textbook part to one source type, e.g. 'guideline'."},
+        },
+        "required": ["question"],
+    },
+}
+TOOLS.append(BROAD_TOOL)
 
 
 # --- Which retrieval found a row -------------------------------------------------
@@ -1820,6 +1857,93 @@ def _vault_search(arguments: dict, ctx: dict | None = None) -> str:
     ))
 
 
+def _broad_search(arguments: dict, ctx: dict | None = None) -> str:
+    """broad_search: one call, every corpus, every phrasing, one reranked list (see broad_search.py)."""
+    t0 = time.time()
+    question = _clean(str(arguments.get("question") or arguments.get("query") or "")).strip()
+    if not question:
+        return json.dumps({"error": "broad_search needs a `question`"})
+    try:
+        n = max(1, min(int(arguments.get("n_results") or BS.DEFAULT_N), BS.MAX_N))
+        excerpt_chars = max(0, int(arguments.get("excerpt_chars") or BS.EXCERPT_CHARS))
+    except (TypeError, ValueError):
+        return json.dumps({"error": "n_results and excerpt_chars must be integers"})
+    queries = BS.clean_queries(question, [_clean(q) for q in (arguments.get("queries") or []) if isinstance(q, str)])
+    notes: list[str] = []
+    rewrite_ms = None
+    if len(queries) == 1 and arguments.get("rewrite", True) and BROAD_REWRITE_CMD:
+        tr = time.time()
+        rew, note = BS.rewrite_queries(question, BROAD_REWRITE_N, BROAD_REWRITE_CMD, BROAD_REWRITE_TIMEOUT)
+        rewrite_ms = int((time.time() - tr) * 1000)
+        queries = BS.clean_queries(question, rew)
+        if note:
+            notes.append(note)
+    elif len(queries) == 1 and not BROAD_REWRITE_CMD:
+        notes.append("only the question was searched: pass your own phrasings in `queries` to widen the net")
+    wanted = [c for c in (arguments.get("corpora") or BS.CORPORA) if c in BS.CORPORA] or list(BS.CORPORA)
+    corpus_type = arguments.get("corpus_type") or None
+
+    def passage_searcher(corpus):
+        def go(q):
+            args = {"query": q, "n_results": BS.PER_QUERY_N, "rerank": False}
+            if corpus_type and corpus == "textbook":
+                args["corpus_type"] = corpus_type
+            try:
+                rows = _textbook_search_v2_raw(args, ctx, corpus=corpus)
+            except TextbookIndexMissing as e:
+                raise BS.CorpusUnavailable(str(e)) from None
+            return [BS.normalize_passage(r, corpus) for r in rows]
+        return go
+
+    def vault_searcher(q):
+        args = {"query": q, "n_results": BS.PER_QUERY_N, "include_excerpt": True}
+        if arguments.get("scope"):
+            args["scope"] = arguments["scope"]
+        try:
+            rows = _vault_search_raw(args, ctx)["results"]
+        except (NoVaultIndex, ScopeRefused) as e:
+            raise BS.CorpusUnavailable(str(e)[:160]) from None
+        return [BS.normalize_vault(r) for r in rows]
+
+    searchers = {}
+    if "textbook" in wanted:
+        searchers["textbook"] = passage_searcher("textbook")
+    if "lecture" in wanted and lecture_enabled():
+        searchers["lecture"] = passage_searcher("lecture")
+    if "vault" in wanted and VAULT_PATH is not None:
+        searchers["vault"] = vault_searcher
+
+    scorer = None
+    want_rerank = arguments.get("rerank")
+    if (TEXTBOOK_RERANK if want_rerank is None else bool(want_rerank)) and RR.enabled():
+        def scorer(q, docs):
+            return RR.score(q, docs, max_length=RERANK_MAX_LENGTH)[0]
+
+    def prior(c):
+        return _source_prior(c["raw"]) if c["corpus"] == "textbook" else 0.0
+
+    out = BS.collect(question, queries, searchers, n_results=n, scorer=scorer, prior=prior)
+    out["notes"] = notes + out["notes"]
+    if not out["per_corpus"]:
+        return json.dumps({"error": "no corpus could be searched", "notes": out["notes"]})
+    roots = {"textbook": textbook_corpus_root(), "lecture": textbook_corpus_root(LECTURE_DB_PATH)}
+
+    def describe(c):
+        if c["corpus"] == "vault":
+            return ""
+        r = c["raw"]
+        return books_meta.describe(r.get("meta") or {}) or lecture_meta.describe(r)
+
+    text = _clean(BS.render(question, queries, out, roots=roots, excerpt_chars=excerpt_chars, describe=describe))
+    _log(_search_logger, {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "tool": "broad_search", "query": question,
+        "queries": queries, "n_requested": n, "n_returned": len(out["results"]),
+        "n_candidates": out["n_candidates"], "per_corpus": out["per_corpus"], "reranked": out["reranked"],
+        "notes": out["notes"], "rewrite_ms": rewrite_ms, "latency_ms": int((time.time() - t0) * 1000),
+        "top_files": [r["file"] for r in out["results"][:5]]}, ctx)
+    return text
+
+
 def similar_rows(note_name: str, n: int, table, v_where: str | None = None,
                  v_scope: str = S.ALL, v_smap: dict | None = None) -> list[dict] | None:
     """vault_similar's result rows: the note's nearest notes by vector, fused (RRF)
@@ -2016,6 +2140,9 @@ def handle_tool_call(name: str, arguments: dict, context: dict | None = None) ->
 
         elif name == "textbook_search":
             return _textbook_search_v2(arguments, ctx)
+
+        elif name == "broad_search":
+            return _broad_search(arguments, ctx)
 
         elif name == "lecture_search":
             if not lecture_enabled():

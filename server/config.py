@@ -301,6 +301,13 @@ RERANK_START_TIMEOUT = float(os.environ.get("VAULT_SEARCH_RERANK_START_TIMEOUT",
 # gold T3 set (guideline questions lost to older textbooks); 0 turns either off.
 RERANK_GUIDELINE_PRIOR = float(os.environ.get("VAULT_SEARCH_RERANK_GUIDELINE_PRIOR", "3"))
 RERANK_YEAR_PRIOR = float(os.environ.get("VAULT_SEARCH_RERANK_YEAR_PRIOR", "0.5"))
+# `broad_search` phrasings. When a call gives no `queries`, this command writes
+# them: it gets the question on stdin and prints one phrasing per line (stdout);
+# VAULT_SEARCH_REWRITE_N says how many. Unset = no rewrite, the caller phrases.
+# `examples/rewrite_queries_anthropic.py` is a ready command. Runs without a shell.
+BROAD_REWRITE_CMD = os.environ.get("VAULT_SEARCH_REWRITE_CMD", "").strip()
+BROAD_REWRITE_N = int(os.environ.get("VAULT_SEARCH_REWRITE_N", "8"))
+BROAD_REWRITE_TIMEOUT = float(os.environ.get("VAULT_SEARCH_REWRITE_TIMEOUT", "60"))
 # Table-name suffix for a textbook index built with a non-default embedding
 # model (textbook_indexer_v3.py --model ...), e.g. "__qwen3_embedding_4b".
 # Set VAULT_SEARCH_TEXTBOOK_MODEL to the same model. Empty = the default tables.
