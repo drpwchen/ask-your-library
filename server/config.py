@@ -308,6 +308,26 @@ RERANK_YEAR_PRIOR = float(os.environ.get("VAULT_SEARCH_RERANK_YEAR_PRIOR", "0.5"
 BROAD_REWRITE_CMD = os.environ.get("VAULT_SEARCH_REWRITE_CMD", "").strip()
 BROAD_REWRITE_N = int(os.environ.get("VAULT_SEARCH_REWRITE_N", "8"))
 BROAD_REWRITE_TIMEOUT = float(os.environ.get("VAULT_SEARCH_REWRITE_TIMEOUT", "60"))
+# How much text a result list carries. textbook_search / lecture_search (and
+# vault_search with include_excerpt) show the whole section for the first
+# FULL_RESULTS results and a SHORT_EXCERPT_CHARS excerpt, starting at the match,
+# for the rest: the same results, about 60 % fewer characters to read. The first
+# relevant result sat in the top 3 on every everyday question measured. 0 (or a
+# negative number) = whole sections for every result, the older behaviour.
+FULL_RESULTS = int(os.environ.get("VAULT_SEARCH_FULL_RESULTS", "3"))
+SHORT_EXCERPT_CHARS = int(os.environ.get("VAULT_SEARCH_SHORT_EXCERPT_CHARS", "300"))
+# `broad_search` grading (optional). A command that gets the question and the
+# list's passages on stdin (JSON) and prints a 0-3 grade per passage (JSON);
+# passages below GRADE_KEEP are dropped before the list is returned. The top
+# GRADE_DEPTH units are graded, whatever n_results says. Vault notes in a folder
+# listed in GRADE_SKIP (comma-separated folder prefixes, e.g. a folder of patient
+# notes) are never sent: they stay in the list ungraded. Unset = no grading.
+# `examples/grade_passages_anthropic.py` is a ready command. Runs without a shell.
+GRADE_CMD = os.environ.get("VAULT_SEARCH_GRADE_CMD", "").strip()
+GRADE_KEEP = int(os.environ.get("VAULT_SEARCH_GRADE_KEEP", "2"))
+GRADE_DEPTH = int(os.environ.get("VAULT_SEARCH_GRADE_DEPTH", "100"))
+GRADE_TIMEOUT = float(os.environ.get("VAULT_SEARCH_GRADE_TIMEOUT", "90"))
+GRADE_SKIP = [p.strip().strip("/") for p in os.environ.get("VAULT_SEARCH_GRADE_SKIP", "").split(",") if p.strip()]
 # Table-name suffix for a textbook index built with a non-default embedding
 # model (textbook_indexer_v3.py --model ...), e.g. "__qwen3_embedding_4b".
 # Set VAULT_SEARCH_TEXTBOOK_MODEL to the same model. Empty = the default tables.

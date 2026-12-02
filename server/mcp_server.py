@@ -99,6 +99,8 @@ from config import (
     VAULT_RETRIEVAL, VAULT_FTS_COLUMN, VAULT_SECTIONS_PER_NOTE,
     VAULT_NGRAM_COLUMN, VAULT_PATH, NO_VAULT_MESSAGE,
     BROAD_REWRITE_CMD, BROAD_REWRITE_N, BROAD_REWRITE_TIMEOUT,
+    FULL_RESULTS, SHORT_EXCERPT_CHARS,
+    GRADE_CMD, GRADE_KEEP, GRADE_DEPTH, GRADE_TIMEOUT, GRADE_SKIP,
 )
 import scope as S
 import books_meta
@@ -462,13 +464,16 @@ def format_vault_markdown(results: list[dict], query: str, *,
                           graph_linked: list[str] | None = None,
                           entities: list[dict] | None = None,
                           relations: list[dict] | None = None,
-                          header: str = "vault_search") -> str:
-    """Render vault_search / vault_similar results as compact Markdown."""
+                          header: str = "vault_search",
+                          full_results: int | None = None, excerpt_chars: int = 300) -> str:
+    """Render vault_search / vault_similar results as compact Markdown. With `full_results`
+    = k > 0 only the first k excerpts are whole sections, the rest are cut at `excerpt_chars`."""
     if not results:
         return f'No vault notes found for "{query}".'
     lines = [f'# {header}: "{query}" — {len(results)} notes', ""]
     if _found_off_vector(results):
         lines[1:1] = [SIM_LEGEND]
+    n_short = 0
     for i, r in enumerate(results, 1):
         meta = []
         sec = r.get("section", "")
@@ -486,7 +491,16 @@ def format_vault_markdown(results: list[dict], query: str, *,
         if tags and tags not in ("", "[]", "nan"):
             lines.append(f"   tags: {tags}")
         if include_excerpt and r.get("excerpt"):
-            lines.append(f"   {r['excerpt']}")
+            ex = r["excerpt"]
+            if full_results and full_results > 0 and i > full_results:
+                short = BS.excerpt(ex, excerpt_chars)
+                if len(short) < len(ex):
+                    ex = short
+                    n_short += 1
+            lines.append(f"   {ex}")
+    if n_short:
+        lines += ["", f"> notes {full_results + 1}-{len(results)} show the start of the section only: "
+                      f"open the note for the rest."]
     if graph_linked:
         lines += ["", "graph-linked: " + ", ".join(f"[[{n}]]" for n in graph_linked)]
     if entities:
@@ -542,12 +556,23 @@ def textbook_corpus_root(db_path=None) -> str:
     return _CORPUS_ROOT_CACHE[key]
 
 
-def format_textbook_markdown(results: list[dict], query: str, header: str = "textbook_search") -> str:
+def short_excerpt(r: dict, n: int) -> str:
+    """`n` characters of a result's section, starting one line above the passage the search
+    matched (the child chunk), not at the head of the section."""
+    hit = _strip_heading_prefix(str(r.get("text") or ""))
+    return BS.hit_excerpt(str(r.get("parent_text") or r.get("text") or ""), hit, n)
+
+
+def format_textbook_markdown(results: list[dict], query: str, header: str = "textbook_search",
+                             full_results: int | None = None, excerpt_chars: int = 300) -> str:
     """Render textbook_search / lecture_search results as compact Markdown.
 
     Drops internal/duplicate fields (parent_id, section==section_path,
     page==page_start, parent_truncated, *_tokens, chunk_*, n_siblings,
-    heading_origin, and the child `text` excerpt already contained in parent_text)."""
+    heading_origin, and the child `text` excerpt already contained in parent_text).
+    With `full_results` = k > 0 only the first k results carry their whole section;
+    the others carry an `excerpt_chars` excerpt that starts at the match (a table
+    unit always comes whole: a row without its header is not citable)."""
     if not results:
         what = "lecture" if header == "lecture_search" else "textbook"
         return f'No {what} passages found for "{query}".'
@@ -557,6 +582,7 @@ def format_textbook_markdown(results: list[dict], query: str, header: str = "tex
         lines[1:1] = [f"files are relative to `{root}`"]
     if _found_off_vector(results):
         lines[1:1] = [SIM_LEGEND]
+    n_short = 0
     for i, r in enumerate(results, 1):
         # Printed page first, then the PDF page (eval/boundary_check.py tests this rendering).
         loc = PV.cite_location(r)
@@ -584,11 +610,19 @@ def format_textbook_markdown(results: list[dict], query: str, header: str = "tex
         elif flag == TU.UNVERIFIED:
             lines.append("   ⚠️ table structure unverified")
         ptext = r.get("parent_text") or r.get("text") or ""
+        if ptext and full_results and full_results > 0 and i > full_results and not r.get("table_id"):
+            short = short_excerpt(r, excerpt_chars)
+            if len(short) < len(ptext):
+                ptext = short
+                n_short += 1
         if ptext:
             lines.append(ptext)
         if r.get("has_figure_ref") and r.get("figure_ids"):
             lines.append(f"   figures: {', '.join(r['figure_ids'])}")
         lines.append("")
+    if n_short:
+        lines.append(f"> results {full_results + 1}-{len(results)} show a short excerpt from the match: "
+                     f"call again with full_parent=true, or open the file, for the whole section.")
     note = _precedence_note(results) if header == "textbook_search" else ""
     if note:
         lines.append(note)
@@ -645,7 +679,12 @@ TOOLS = [
                 },
                 "include_excerpt": {
                     "type": "boolean",
-                    "description": "Include the matched section's text in results (default: false). The excerpt is the whole section the hit belongs to, not a fixed-length head. Set true when you need content for summarization.",
+                    "description": "Include the matched section's text in results (default: false). The first 3 notes carry the whole section the hit belongs to, the others the start of it. Set true when you need content for summarization.",
+                    "default": False
+                },
+                "include_graph_details": {
+                    "type": "boolean",
+                    "description": "Also list the entities and relations extracted from the result notes (default: false; long and noisy).",
                     "default": False
                 },
                 "boost_recent": {
@@ -723,7 +762,7 @@ TOOLS = [
     },
     {
         "name": "textbook_search",
-        "description": "Semantic search across an optional secondary corpus of long-form reference documents (e.g. converted textbooks / manuals), indexed separately from your notes. Parent-child two-tier index — children for the precise hit, parent_text for the surrounding subsection context. Set full_parent=true to retrieve untruncated parent text (capped at 4K tokens per parent and 12K total). Each passage carries its provenance (`source:` type, edition, year). When passages disagree: the newer edition of the same work wins; a guideline whose year is not older than a textbook edition takes precedence over that textbook; a single study never overrides a guideline or textbook consensus. State the disagreement and cite both sides instead of silently picking one.",
+        "description": "Semantic search across an optional secondary corpus of long-form reference documents (e.g. converted textbooks / manuals), indexed separately from your notes. Parent-child two-tier index — children for the precise hit, parent_text for the surrounding subsection context. The first 3 results carry their subsection, the rest a short excerpt from the match (each with its file and page, so you can open it). Set full_parent=true to retrieve untruncated parent text for every result (capped at 4K tokens per parent and 12K total). Each passage carries its provenance (`source:` type, edition, year). When passages disagree: the newer edition of the same work wins; a guideline whose year is not older than a textbook edition takes precedence over that textbook; a single study never overrides a guideline or textbook consensus. State the disagreement and cite both sides instead of silently picking one.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1077,7 +1116,9 @@ def _textbook_search_v2(arguments: dict, ctx: dict | None = None, corpus: str = 
     except TextbookIndexMissing as exc:
         return json.dumps({"error": str(exc)})
     header = "lecture_search" if corpus == "lecture" else "textbook_search"
-    return _clean(format_textbook_markdown(results, _clean(arguments["query"]), header=header))
+    full = None if arguments.get("full_parent") else FULL_RESULTS
+    return _clean(format_textbook_markdown(results, _clean(arguments["query"]), header=header,
+                                           full_results=full, excerpt_chars=SHORT_EXCERPT_CHARS))
 
 
 def _rerank_doc(r: dict, parent_text: str) -> str:
@@ -1872,12 +1913,16 @@ def _vault_search(arguments: dict, ctx: dict | None = None) -> str:
         out = _vault_search_raw(arguments, ctx)
     except (NoVaultIndex, ScopeRefused) as e:
         return str(e)
+    # The extracted entities / relations are noisy and were half of a default reply's
+    # characters; they come back on request only.
+    details = bool(arguments.get("include_graph_details", False))
     return _clean(format_vault_markdown(
         out["results"], query,
         include_excerpt=arguments.get("include_excerpt", False),
         graph_linked=out["graph_linked"] or None,
-        entities=out["entities"] or None,
-        relations=out["relations"] or None,
+        entities=(out["entities"] or None) if details else None,
+        relations=(out["relations"] or None) if details else None,
+        full_results=FULL_RESULTS, excerpt_chars=SHORT_EXCERPT_CHARS,
     ))
 
 

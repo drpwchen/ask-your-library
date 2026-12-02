@@ -56,6 +56,23 @@ so it deliberately does not track these tags.
   `examples/rewrite_queries_anthropic.py` is a ready command that asks a small model.
 
 ### Changed
+- **Everyday searches return the same results with about half the text.** `textbook_search` and
+  `lecture_search` give the whole subsection for the first 3 results only; the others carry a
+  300-character excerpt that starts where the search matched, with file and page as before, and
+  a closing line says how to get the rest (`full_parent=true`, which still returns every section
+  whole, or open the file). `vault_search` no longer appends the `entities:` and `relations:`
+  blocks (the extracted entities were noisy and made up about half of a reply); ask for them with
+  `include_graph_details=true`. With `include_excerpt=true` the first 3 notes carry the whole
+  section and the rest its first 300 characters. The list itself does not change: on 18 everyday
+  questions from the author's search logs (each run through all three tools at default settings)
+  every one of the 72 replies listed the same results in the same order, while the replies shrank:
+  `textbook_search` 27.6k → 13.1k characters on average, `lecture_search` 6.2k → 5.0k,
+  `vault_search` 5.5k → 2.1k, `vault_search` with excerpts 20.1k → 8.9k. On every question
+  where a blind judge found a relevant textbook result in the top 10, the first one was in the
+  top 3 (14 of 14; lecture 10 of 11, vault 15 of 15). `VAULT_SEARCH_FULL_RESULTS` (default 3; 0 =
+  every result whole, the older behaviour) and `VAULT_SEARCH_SHORT_EXCERPT_CHARS` (default 300)
+  set it. Cutting the list by cross-encoder score instead was measured and rejected: every cut
+  that saved as much text lost a third or more of the relevant textbook results.
 - The page part of a textbook citation is built by `provenance.cite_location()`; the output
   of `textbook_search` and `lecture_search` is unchanged.
 - **`broad_search` returns one entry per unit and shows where the search matched.**
