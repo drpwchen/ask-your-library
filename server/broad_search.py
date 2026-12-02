@@ -395,7 +395,7 @@ def collect(question: str, queries: list[str], searchers: dict[str, Callable[[st
 # --------------------------------------------------------------------------- grading
 
 GRADE_PASSAGE_CHARS = 800   # text per passage sent to the grade command
-LOW_GRADE_EXCERPT = 150     # excerpt of a passage graded just at the keep line
+LOW_GRADE_EXCERPT = 120     # excerpt of a passage graded just at the keep line
 LOW_GRADE_ALSO = 2          # `also in this file` entries shown for it
 
 
@@ -517,7 +517,7 @@ def render(question: str, queries: list[str], out: dict, *, roots: dict[str, str
         prov = describe(r) if describe else ""
         if prov:
             lines.append(f"   source: {prov}")
-        if r.get("matched"):
+        if r.get("matched") and r.get("grade") is None:   # a grade says more than the term count
             lines.append("   matched: " + ", ".join(r["matched"][:6])
                          + (f", +{len(r['matched']) - 6} more" if len(r["matched"]) > 6 else ""))
         also = r.get("also") or []

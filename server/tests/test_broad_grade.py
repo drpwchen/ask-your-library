@@ -158,3 +158,12 @@ if M is not None:
         _wire(monkeypatch, _grader({"textbook1": 0}))
         off = M._broad_search({"question": "q", "corpora": ["textbook"], "grade": False})
         assert "textbook1" in off
+
+
+def test_graded_entries_drop_the_matched_terms_line():
+    base = dict(_unit("textbook", "a"), matched=["alpha", "beta"], n_terms=2)
+    out = {"results": [dict(base, grade=3)], "notes": [], "per_corpus": {"textbook": {}}, "reranked": True,
+           "n_candidates": 1}
+    assert "matched: alpha" not in BS.render("q", ["q"], out)
+    out["results"] = [base]                                    # ungraded list: unchanged
+    assert "matched: alpha" in BS.render("q", ["q"], out)
