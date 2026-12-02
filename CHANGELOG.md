@@ -54,6 +54,17 @@ so it deliberately does not track these tags.
   (`VAULT_SEARCH_REWRITE_N` of them, default 8; `VAULT_SEARCH_REWRITE_TIMEOUT`, default 60 s); no
   shell is involved, and a failing command only means the question is searched alone.
   `examples/rewrite_queries_anthropic.py` is a ready command that asks a small model.
+- **`broad_search` grading (optional).** Set `VAULT_SEARCH_GRADE_CMD` to a command that grades
+  passages 0-3 against the question (`examples/grade_passages_anthropic.py` is one; it sends the
+  question and 800-character excerpts to a small Claude model) and `broad_search` grades the top
+  `VAULT_SEARCH_GRADE_DEPTH` units (default 100, or `n_results` if larger) before it answers, drops
+  those below `VAULT_SEARCH_GRADE_KEEP` (default 2: only passing mentions or unrelated), and marks
+  each entry `grade 3` / `grade 2`; grade-2 entries carry a shorter excerpt. Vault notes in the
+  folders listed in `VAULT_SEARCH_GRADE_SKIP` are never sent to the command: they stay in the list
+  as `not graded`. No command, a failing one, a timeout (`VAULT_SEARCH_GRADE_TIMEOUT`, default 90 s)
+  or unreadable output = the list comes back unfiltered with a note; `grade: false` turns it off for
+  one call. Contract: JSON `{"question", "passages": [{"id", "text"}]}` on stdin, JSON
+  `[{"id", "g"}]` on stdout.
 
 ### Changed
 - **Everyday searches return the same results with about half the text.** `textbook_search` and

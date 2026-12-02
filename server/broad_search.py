@@ -24,6 +24,7 @@ the real ones), so it is tested without an index, a GPU or a network.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -391,6 +392,81 @@ def collect(question: str, queries: list[str], searchers: dict[str, Callable[[st
             "rerank_ms": rerank_ms, "search_ms": search_ms}
 
 
+# --------------------------------------------------------------------------- grading
+
+GRADE_PASSAGE_CHARS = 800   # text per passage sent to the grade command
+LOW_GRADE_EXCERPT = 150     # excerpt of a passage graded just at the keep line
+LOW_GRADE_ALSO = 2          # `also in this file` entries shown for it
+
+
+def skipped(c: dict, skip: list[str]) -> bool:
+    """A vault passage in a folder that must never leave the machine (VAULT_SEARCH_GRADE_SKIP)."""
+    if c.get("corpus") != "vault" or not skip:
+        return False
+    paths = [str(c.get("file") or "").replace("\\", "/"), str(c.get("folder") or "").replace("\\", "/")]
+    return any(x == pre or x.startswith(pre + "/") for x in paths for pre in skip if x)
+
+
+def grade_text(c: dict, chars: int = GRADE_PASSAGE_CHARS) -> str:
+    """What the grade command sees of one list entry: where it is, its other matching sections,
+    and the text from the match on."""
+    head = " · ".join(x for x in (c.get("title"), c.get("section"), c.get("pages")) if x)
+    lines = [f"[{c.get('corpus')}] {head}"]
+    if c.get("also"):
+        lines.append("also in this file: " + "; ".join(c["also"][:6]))
+    body = " ".join(hit_excerpt(c.get("text", ""), c.get("hit", ""), chars).split())
+    if body:
+        lines.append(body)
+    return chr(10).join(lines)
+
+
+def grade(question: str, units: list[dict], cmd: str, timeout: float = 90.0,
+          skip: list[str] | None = None) -> tuple[list, str | None]:
+    """A 0-3 grade per unit from the configured grade command, or None for a unit that was not
+    graded (in a skip folder, or the command gave it no grade). The command gets
+    {"question", "passages": [{"id", "text"}]} as JSON on stdin and prints
+    [{"id", "g"}, ...]; skip-folder units are never in its input. Returns (grades, note); any
+    failure grades nothing and says why in the note — the list is then returned unfiltered."""
+    grades: list = [None] * len(units)
+    send = [i for i, c in enumerate(units) if not skipped(c, skip or [])]
+    if not send:
+        return grades, None
+    payload = {"question": question,
+               "passages": [{"id": str(i + 1), "text": grade_text(units[i])} for i in send]}
+    try:
+        p = subprocess.run(split_command(cmd), input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                           capture_output=True, timeout=timeout, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    except subprocess.TimeoutExpired:
+        return grades, f"not graded: grade command timed out after {timeout:.0f}s"
+    except (OSError, ValueError) as e:
+        return grades, f"not graded: grade command failed to start: {type(e).__name__}: {str(e)[:120]}"
+    if p.returncode != 0:
+        tail = p.stderr.decode("utf-8", errors="replace").strip()[-160:]
+        return grades, f"not graded: grade command exited {p.returncode}: {tail}"
+    try:
+        got = {str(x["id"]): int(x["g"]) for x in json.loads(p.stdout.decode("utf-8", errors="replace"))
+               if isinstance(x, dict) and x.get("g") is not None}
+    except (ValueError, TypeError, KeyError):
+        return grades, "not graded: grade command printed no JSON grade list"
+    sent = {str(i + 1) for i in send}
+    for k, g in got.items():
+        if k in sent and 0 <= g <= 3:
+            grades[int(k) - 1] = g
+    if not any(g is not None for g in grades):
+        return grades, "not graded: the grade command graded no passage"
+    return grades, None
+
+
+def keep_graded(units: list[dict], grades: list, keep: int) -> tuple[list[dict], int]:
+    """Units graded `keep` or above, and ungraded ones, in list order, each with its `grade`
+    (None = not graded). Also returns how many were dropped."""
+    out = []
+    for c, g in zip(units, grades):
+        if g is None or g >= keep:
+            out.append(dict(c, grade=g))
+    return out, len(units) - len(out)
+
+
 # --------------------------------------------------------------------------- rendering
 
 def render(question: str, queries: list[str], out: dict, *, roots: dict[str, str] | None = None,
@@ -432,6 +508,10 @@ def render(question: str, queries: list[str], out: dict, *, roots: dict[str, str
         head += f" · hit {r['n_hits']}/{len(queries)}"
         if r.get("n_terms"):
             head += f" · {r['n_terms']} terms"
+        low = False
+        if "grade" in r:
+            head += " · not graded" if r["grade"] is None else f" · grade {r['grade']}"
+            low = r["grade"] is not None and r["grade"] < 3
         lines.append(head)
         lines.append(f"   ({r['file']})")
         prov = describe(r) if describe else ""
@@ -441,13 +521,15 @@ def render(question: str, queries: list[str], out: dict, *, roots: dict[str, str
             lines.append("   matched: " + ", ".join(r["matched"][:6])
                          + (f", +{len(r['matched']) - 6} more" if len(r["matched"]) > 6 else ""))
         also = r.get("also") or []
+        n_also = LOW_GRADE_ALSO if low else 4
         if also:
-            lines.append("   also in this file: " + "; ".join(also[:4])
-                         + (f"; +{len(also) - 4} more" if len(also) > 4 else ""))
+            lines.append("   also in this file: " + "; ".join(also[:n_also])
+                         + (f"; +{len(also) - n_also} more" if len(also) > n_also else ""))
         ex = ""
-        if excerpt_chars > 0:
-            ex = (hit_excerpt(r.get("text", ""), r.get("hit", ""), excerpt_chars) if at_hit
-                  else excerpt(r.get("text", ""), excerpt_chars))
+        cut = min(excerpt_chars, LOW_GRADE_EXCERPT) if low else excerpt_chars
+        if cut > 0:
+            ex = (hit_excerpt(r.get("text", ""), r.get("hit", ""), cut) if at_hit
+                  else excerpt(r.get("text", ""), cut))
         if ex:
             lines.append("   " + ex.replace(chr(10), chr(10) + "   "))
         lines.append("")

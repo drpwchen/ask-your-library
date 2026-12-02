@@ -840,7 +840,9 @@ BROAD_TOOL = {
         "when a rewrite command is configured. Put the words a relevant passage would literally contain in `terms` "
         "(English terms, eponyms, abbreviations, Traditional Chinese terms) to also scan every file for them: that "
         "reaches passages semantic search ranks low. A chapter or vault section is listed once, with an `also in "
-        "this file` line; excerpts are short and start at the match, open the file for the full text."),
+        "this file` line; excerpts are short and start at the match, open the file for the full text. When the "
+        "server grades lists (a `graded:` note at the end), passages a grader judged unrelated or only passing "
+        "mentions are already removed: the list is meant to be read as is."),
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -849,7 +851,10 @@ BROAD_TOOL = {
             "queries": {"type": "array", "items": {"type": "string"},
                         "description": f"Optional: more search phrasings, up to {BS.MAX_QUERIES} (Chinese, English, mixed). Each is searched in every corpus."},
             "n_results": {"type": "integer", "default": BS.DEFAULT_N,
-                          "description": f"Length of the returned list (default {BS.DEFAULT_N}, max {BS.MAX_N})."},
+                          "description": f"Length of the returned list (default {BS.DEFAULT_N}, max {BS.MAX_N}). "
+                                         "When the server grades the list, the top units are graded "
+                                         "and only the relevant ones come back, so the list can be "
+                                         "longer or shorter than this."},
             "corpora": {"type": "array", "items": {"type": "string", "enum": list(BS.CORPORA)},
                         "description": "Optional: search only these corpora. Default: all that exist."},
             "excerpt_chars": {"type": "integer", "default": BS.EXCERPT_CHARS,
@@ -2092,10 +2097,29 @@ def _broad_search(arguments: dict, ctx: dict | None = None) -> str:
 
     extras = (_lexical_extras(terms, wanted, corpus_type, arguments.get("scope"))
               if terms and arguments.get("lexical", True) else None)
-    out = BS.collect(question, queries, searchers, n_results=n, scorer=scorer, prior=prior, extras=extras,
+    # With a grade command the list is graded before it is returned: the top GRADE_DEPTH units
+    # (or n_results, if larger) are graded and those below GRADE_KEEP are dropped.
+    grading = bool(GRADE_CMD) and arguments.get("grade", True) is not False
+    depth = max(n, min(GRADE_DEPTH, BS.MAX_N)) if grading else n
+    out = BS.collect(question, queries, searchers, n_results=depth, scorer=scorer, prior=prior, extras=extras,
                      merge=bool(arguments.get("merge_units", True)),
                      parallel=bool(arguments.get("parallel", True)), pool_per_corpus=pool_per_corpus)
     out["notes"] = notes + out["notes"]
+    grade_ms = None
+    if grading and out["results"]:
+        tg = time.time()
+        grades, gnote = BS.grade(question, out["results"], GRADE_CMD, GRADE_TIMEOUT, GRADE_SKIP)
+        grade_ms = int((time.time() - tg) * 1000)
+        if gnote:
+            out["notes"].append(gnote)
+            out["results"] = out["results"][:n]
+        else:
+            n_in = len(out["results"])
+            out["results"], dropped = BS.keep_graded(out["results"], grades, GRADE_KEEP)
+            out["notes"].append(
+                f"graded: kept {len(out['results'])} of the top {n_in} (grade {GRADE_KEEP} or more; "
+                f"grade-{GRADE_KEEP} entries carry a shorter excerpt"
+                + ("; 'not graded' entries were not sent to the grader)" if any(g is None for g in grades) else ")"))
     if not out["per_corpus"]:
         return json.dumps({"error": "no corpus could be searched", "notes": out["notes"]})
     roots = {"textbook": textbook_corpus_root(), "lecture": textbook_corpus_root(LECTURE_DB_PATH)}
@@ -2114,6 +2138,7 @@ def _broad_search(arguments: dict, ctx: dict | None = None) -> str:
         "n_candidates": out["n_candidates"], "n_units": out.get("n_units"), "n_terms": len(terms),
         "n_lexical": out.get("n_lexical"), "search_ms": out.get("search_ms"),
         "rerank_ms": out.get("rerank_ms"), "per_corpus": out["per_corpus"], "reranked": out["reranked"],
+        "grade_ms": grade_ms,
         "notes": out["notes"], "rewrite_ms": rewrite_ms, "latency_ms": int((time.time() - t0) * 1000),
         "top_files": [r["file"] for r in out["results"][:5]]}, ctx)
     return text
