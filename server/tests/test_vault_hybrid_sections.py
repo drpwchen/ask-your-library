@@ -116,6 +116,23 @@ if mcp_server is not None:
         assert long_["excerpt"].index("l1") < long_["excerpt"].index("l2")
         assert [r["note"] for r in res] == ["Close", "Long", "Exact"]   # ranking unchanged
 
+    def test_split_sections_hands_back_each_section_with_its_matched_child():
+        with _env():
+            res = _notes({"include_excerpt": True, "sections_per_note": 2, "split_sections": True})
+            plain = _notes({"include_excerpt": True, "sections_per_note": 2})
+        long_ = next(r for r in res if r["note"] == "Long")
+        assert [p["section"] for p in long_["parts"]] == ["Long > Sl1", "Long > Sl2"]
+        assert long_["parts"][0]["excerpt"] == PARENTS["l1"]["text"]            # one section, not the sum
+        assert long_["parts"][1]["hit"] == "second section about the wrist"     # the child that matched
+        assert PARENTS["l2"]["text"] in long_["excerpt"]                         # the joined excerpt stays
+        assert not any(k.startswith("_") for r in res for k in r)
+        assert all("parts" not in r for r in plain)                              # opt-in only
+
+    def test_split_sections_needs_the_excerpt():
+        with _env():
+            res = _notes({"sections_per_note": 2, "split_sections": True})
+        assert all("parts" not in r for r in res)
+
 else:
     def test_skipped_deps_missing():
         """Placeholder so the file reports as skipped-by-design, not empty."""

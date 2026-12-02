@@ -42,6 +42,21 @@ so it deliberately does not track these tags.
 ### Changed
 - The page part of a textbook citation is built by `provenance.cite_location()`; the output
   of `textbook_search` and `lecture_search` is unchanged.
+- **`broad_search` returns one entry per unit and shows where the search matched.**
+  - A chapter file of a textbook or lecture (and a top-level section of a vault note) is one
+    entry: the best-scoring passage of it, plus an `also in this file:` line naming the other
+    passages that matched. Before, 29% of a 100-passage list were chapters already listed.
+  - A vault note can now come back with several sections, each ranked on its own (up to
+    `VAULT_SECTIONS` = 5 per note and phrasing); `vault_search` still gives one section per note.
+    `_vault_search_raw` takes an internal `split_sections` flag for this.
+  - The excerpt starts one line above the passage that matched, not at the head of its section
+    (the matched passage lay beyond the first 300 characters in 26% of textbook and lecture hits).
+  - The three corpora are searched at the same time (each one phrasing after the other) and
+    the candidate pool is 3 x `n_results` per corpus, at most 150, scored in batches of 200.
+  - Measured on the same 18 questions and judged relevant sections as before, default
+    `n_results` = 40: 0.314 of the relevant sections found (0.255 before), 0.442 of the
+    original judged set (0.429), precision 0.47 (0.47), median call 16 s (25 s). Sections the
+    judge never saw count as not relevant, so recall is a lower bound.
 
 ### Known limitation (measured, not fixed)
 - Chapter files are chunked one by one, so a sentence that runs over a chapter-file boundary

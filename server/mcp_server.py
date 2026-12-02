@@ -1600,6 +1600,7 @@ def _vault_retrieve_v2(query: str, folder: str | None, fetch_n: int,
             entry["_fused"] = float(row.get("_relevance_score", 0) or 0)
         if keep_ids:
             entry["_pid"] = pid
+            entry["_child"] = str(row.get("text", ""))
         if include_excerpt:
             pending.append((entry, pid, str(row.get("text", ""))))
         formatted.append(entry)
@@ -1739,6 +1740,14 @@ def _vault_search_raw(arguments: dict, ctx: dict | None = None) -> dict:
     # Deduplicate by note name, keeping highest similarity. With
     # sections_per_note > 1 a note keeps its first hit as the result and the
     # next distinct sections (in rank order) are appended to its excerpt.
+    # `split_sections` (internal, for broad_search) also hands back each kept section on
+    # its own as `parts` ({section, excerpt, hit}), so the caller can rank them one by one.
+    split_sections = bool(arguments.get("split_sections")) and include_excerpt
+
+    def _part(row: dict) -> dict:
+        return {"section": row.get("section", ""), "excerpt": row.get("excerpt", ""),
+                "hit": row.get("_child", "")}
+
     seen_notes: dict[str, dict] = {}
     deduped = []
     for r in formatted:
@@ -1747,16 +1756,21 @@ def _vault_search_raw(arguments: dict, ctx: dict | None = None) -> dict:
         if first is None:
             seen_notes[note] = r
             r["_sections"] = [r.get("_pid")]
+            if split_sections:
+                r["parts"] = [_part(r)]
             deduped.append(r)
         elif (k_sections > 1 and len(first["_sections"]) < k_sections
               and r.get("_pid") not in first["_sections"]):
             first["_sections"].append(r.get("_pid"))
+            if split_sections:
+                first["parts"].append(_part(r))
             if include_excerpt and r.get("excerpt"):
                 first["excerpt"] = (first.get("excerpt", "")
                                     + f"\n\n[{r.get('section', '')}]\n" + r["excerpt"])
-    for r in deduped:
+    for r in formatted:
         r.pop("_sections", None)
         r.pop("_pid", None)
+        r.pop("_child", None)
 
     # Rerank with path + recency + relation weighting. A hybrid ranking is
     # ordered by its fused (RRF) score under the same weights; `similarity`
@@ -1866,6 +1880,9 @@ def _broad_search(arguments: dict, ctx: dict | None = None) -> str:
     try:
         n = max(1, min(int(arguments.get("n_results") or BS.DEFAULT_N), BS.MAX_N))
         excerpt_chars = max(0, int(arguments.get("excerpt_chars") or BS.EXCERPT_CHARS))
+        # not in the tool schema: per-call overrides for measuring one change at a time
+        vault_sections = max(1, int(arguments.get("vault_sections") or BS.VAULT_SECTIONS))
+        pool_per_corpus = int(arguments["pool_per_corpus"]) if arguments.get("pool_per_corpus") else None
     except (TypeError, ValueError):
         return json.dumps({"error": "n_results and excerpt_chars must be integers"})
     queries = BS.clean_queries(question, [_clean(q) for q in (arguments.get("queries") or []) if isinstance(q, str)])
@@ -1896,14 +1913,15 @@ def _broad_search(arguments: dict, ctx: dict | None = None) -> str:
         return go
 
     def vault_searcher(q):
-        args = {"query": q, "n_results": BS.PER_QUERY_N, "include_excerpt": True}
+        args = {"query": q, "n_results": BS.PER_QUERY_N, "include_excerpt": True,
+                "sections_per_note": vault_sections, "split_sections": vault_sections > 1}
         if arguments.get("scope"):
             args["scope"] = arguments["scope"]
         try:
             rows = _vault_search_raw(args, ctx)["results"]
         except (NoVaultIndex, ScopeRefused) as e:
             raise BS.CorpusUnavailable(str(e)[:160]) from None
-        return [BS.normalize_vault(r) for r in rows]
+        return [c for r in rows for c in BS.vault_candidates(r)]
 
     searchers = {}
     if "textbook" in wanted:
@@ -1922,7 +1940,9 @@ def _broad_search(arguments: dict, ctx: dict | None = None) -> str:
     def prior(c):
         return _source_prior(c["raw"]) if c["corpus"] == "textbook" else 0.0
 
-    out = BS.collect(question, queries, searchers, n_results=n, scorer=scorer, prior=prior)
+    out = BS.collect(question, queries, searchers, n_results=n, scorer=scorer, prior=prior,
+                     merge=bool(arguments.get("merge_units", True)),
+                     parallel=bool(arguments.get("parallel", True)), pool_per_corpus=pool_per_corpus)
     out["notes"] = notes + out["notes"]
     if not out["per_corpus"]:
         return json.dumps({"error": "no corpus could be searched", "notes": out["notes"]})
@@ -1934,11 +1954,12 @@ def _broad_search(arguments: dict, ctx: dict | None = None) -> str:
         r = c["raw"]
         return books_meta.describe(r.get("meta") or {}) or lecture_meta.describe(r)
 
-    text = _clean(BS.render(question, queries, out, roots=roots, excerpt_chars=excerpt_chars, describe=describe))
+    text = _clean(BS.render(question, queries, out, roots=roots, excerpt_chars=excerpt_chars, describe=describe,
+                            at_hit=bool(arguments.get("hit_excerpt", True))))
     _log(_search_logger, {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "tool": "broad_search", "query": question,
         "queries": queries, "n_requested": n, "n_returned": len(out["results"]),
-        "n_candidates": out["n_candidates"], "per_corpus": out["per_corpus"], "reranked": out["reranked"],
+        "n_candidates": out["n_candidates"], "n_units": out.get("n_units"), "per_corpus": out["per_corpus"], "reranked": out["reranked"],
         "notes": out["notes"], "rewrite_ms": rewrite_ms, "latency_ms": int((time.time() - t0) * 1000),
         "top_files": [r["file"] for r in out["results"][:5]]}, ctx)
     return text

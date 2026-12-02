@@ -8,11 +8,15 @@ that replaces the loop:
 
     1. phrasings: the question, plus the caller's `queries`, or (when none are given
        and VAULT_SEARCH_REWRITE_CMD is set) a rewrite command's output;
-    2. every phrasing is searched in every corpus (textbook, lecture, vault);
+    2. every phrasing is searched in every corpus (textbook, lecture, vault); the three
+       corpora are searched at the same time, each one phrasing after the other;
     3. per corpus the rankings are fused by reciprocal rank (a passage that several
        phrasings find ranks above one that a single phrasing found first);
     4. the merged pool is re-scored against the ORIGINAL question by the local
-       cross-encoder when it is available, and the top `n_results` come back as one list.
+       cross-encoder when it is available;
+    5. passages of the same unit (one chapter file of a book or lecture, one top-level
+       section of a vault note) collapse into one entry, and the top `n_results` units
+       come back as one list, each with an excerpt that starts where the search matched.
 
 The module is pure logic: the searches and the scorer are injected (mcp_server.py wires
 the real ones), so it is tested without an index, a GPU or a network.
@@ -21,18 +25,22 @@ the real ones), so it is tested without an index, a GPU or a network.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 RRF_K = 60
 DEFAULT_N = 40           # list length: Opus + the single-corpus tools listed 37 units on average
 MAX_N = 100
 PER_QUERY_N = 30         # results asked of each corpus per phrasing (vault_search caps at 30)
+VAULT_SECTIONS = 5       # sections kept per vault note and phrasing (vault_search returns one by default)
 MAX_QUERIES = 12         # caller phrasings kept, besides the question itself
 MAX_QUERY_CHARS = 500
 EXCERPT_CHARS = 300
 MAX_POOL = 200           # the reranker service scores at most this many documents per request
+POOL_PER_CORPUS = 150    # candidates per corpus that reach the reranker (scored MAX_POOL at a time)
 RERANK_DOC_CHARS = 2000  # the cross-encoder truncates at its own token limit anyway
 CORPORA = ("textbook", "lecture", "vault")
 
@@ -67,7 +75,6 @@ def clean_queries(question: str, queries) -> list[str]:
 
 def parse_rewrites(text: str, n: int) -> list[str]:
     """One phrasing per line; list bullets / numbering and blank lines are dropped."""
-    import re
     lines = [re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", ln).strip() for ln in text.splitlines()]
     return [ln for ln in lines if ln][:n]
 
@@ -120,21 +127,71 @@ def excerpt(text: str, n: int) -> str:
     return flat if len(flat) <= n else flat[:n].rstrip() + "…"
 
 
+def hit_start(text: str, hit: str) -> int | None:
+    """Offset in `text` of the passage `hit` (the child chunk the search matched), or None."""
+    probe = (hit or "").strip()[:60]
+    if len(probe) < 12:
+        return None
+    i = text.find(probe)
+    if i >= 0:
+        return i
+    words = probe.split()[:8]
+    if len(words) < 3:
+        return None
+    m = re.search(r"\s+".join(re.escape(w) for w in words), text)
+    return m.start() if m else None
+
+
+def hit_excerpt(text: str, hit: str, n: int) -> str:
+    """Like excerpt(), but it starts one line above the matched passage (at the head of the
+    text when the passage is not found or sits in the first lines): the excerpt shows what
+    matched, not whatever opens the section. The start does not depend on `n`, so a shorter
+    cut of a passage is still a prefix of a longer one."""
+    text = str(text or "")
+    i = hit_start(text, hit)
+    if not i:
+        return excerpt(text, n)
+    nl = text.rfind("\n", 0, i)                        # the line break above the matched line
+    prev = text.rfind("\n", 0, nl) if nl > 0 else -1   # ... and the one above that
+    start = prev + 1 if prev >= 0 else 0
+    if start <= 0:
+        return excerpt(text, n)
+    body = excerpt(text[start:], n)
+    return "…" + chr(10) + body if body else body
+
+
 def normalize_passage(r: dict, corpus: str) -> dict:
-    """A textbook_search / lecture_search raw result as a candidate."""
+    """A textbook_search / lecture_search raw result as a candidate. Its unit is the file
+    (a chapter); `hit` is the child chunk the search matched inside `text` (the parent)."""
     text = r.get("parent_text") or r.get("text") or ""
     return {"corpus": corpus, "key": (corpus, r.get("parent_id") or (r.get("file"), r.get("section_path"))),
+            "unit": (corpus, r.get("file", "")),
             "file": r.get("file", ""), "title": r.get("book", ""),
             "section": r.get("section") or r.get("section_path") or "",
-            "pages": _pages(r), "text": text, "raw": r}
+            "pages": _pages(r), "text": text, "hit": r.get("text") or "", "raw": r}
 
 
-def normalize_vault(r: dict) -> dict:
-    """A vault_search raw result (include_excerpt=True) as a candidate."""
-    text = r.get("excerpt") or ""
-    return {"corpus": "vault", "key": ("vault", r.get("file", ""), r.get("section", "")),
-            "file": r.get("file", ""), "title": r.get("note", ""), "section": r.get("section", ""),
-            "folder": r.get("folder", ""), "pages": "", "text": text, "raw": r}
+def vault_unit(file: str, section: str) -> tuple:
+    """A vault note's unit: the file and the top-level heading of the section."""
+    return ("vault", file, (section or "").split(" > ")[0].strip())
+
+
+def normalize_vault(r: dict, part: dict | None = None) -> dict:
+    """A vault_search raw result (include_excerpt=True) as a candidate. `part` is one of
+    its `parts` (vault_search with split_sections): a section, its text, the child that matched."""
+    section = part["section"] if part else r.get("section", "")
+    text = (part["excerpt"] if part else r.get("excerpt")) or ""
+    hit = (part.get("hit") if part else r.get("hit")) or ""
+    return {"corpus": "vault", "key": ("vault", r.get("file", ""), section),
+            "unit": vault_unit(r.get("file", ""), section),
+            "file": r.get("file", ""), "title": r.get("note", ""), "section": section,
+            "folder": r.get("folder", ""), "pages": "", "text": text, "hit": hit, "raw": r}
+
+
+def vault_candidates(r: dict) -> list[dict]:
+    """One candidate per section vault_search kept for the note (just one without `parts`)."""
+    parts = r.get("parts") or []
+    return [normalize_vault(r, p) for p in parts] or [normalize_vault(r)]
 
 
 def _pages(r: dict) -> str:
@@ -174,6 +231,33 @@ def fuse(runs: list[list[dict]], k: int = RRF_K) -> list[dict]:
     return out
 
 
+def unit_of(c: dict):
+    return c.get("unit") or c["key"]
+
+
+def merge_units(ordered: list[dict]) -> list[dict]:
+    """The first (best) candidate of every unit, in order. It keeps its own excerpt and gains
+    `also` (the unit's other passages: section + pages), `n_parts`, and an `n_hits` over all
+    of the unit's candidates (distinct phrasings that found any of them)."""
+    by_unit: dict = {}
+    out: list[dict] = []
+    for c in ordered:
+        u = unit_of(c)
+        first = by_unit.get(u)
+        if first is None:
+            first = by_unit[u] = dict(c, also=[], n_parts=1, _hits=set(c["hits"]))
+            out.append(first)
+            continue
+        first["n_parts"] += 1
+        first["_hits"] |= set(c["hits"])
+        label = " ".join(x for x in (c.get("section"), c.get("pages")) if x)
+        if label and label not in first["also"]:
+            first["also"].append(label)
+    for c in out:
+        c["n_hits"] = len(c.pop("_hits"))
+    return out
+
+
 def rerank_doc(c: dict) -> str:
     head = " · ".join(x for x in (c.get("title"), c.get("section")) if x)
     body = _cap(c.get("text", ""), RERANK_DOC_CHARS)
@@ -182,50 +266,66 @@ def rerank_doc(c: dict) -> str:
 
 # --------------------------------------------------------------------------- the search
 
+def _search_corpus(fn: Callable[[str], list[dict]], queries: list[str], corpus: str):
+    """Every phrasing in one corpus, one after the other: (fused, failures, notes). `fused`
+    is None when the corpus cannot be searched (the reason is in the notes)."""
+    runs, failures, notes = [], 0, []
+    for q in queries:
+        try:
+            runs.append(fn(q))
+        except CorpusUnavailable as e:
+            return None, 0, [f"{corpus}: not searched ({e})"]
+        except Exception as e:  # noqa: BLE001 — one bad corpus must not sink the call
+            failures += 1
+            if failures == 1:
+                notes.append(f"{corpus}: a search failed ({type(e).__name__}: {str(e)[:120]})")
+            runs.append([])
+    return fuse(runs), failures, notes
+
+
 def collect(question: str, queries: list[str], searchers: dict[str, Callable[[str], list[dict]]], *,
             n_results: int = DEFAULT_N, scorer: Callable[[str, list[str]], list[float]] | None = None,
-            prior: Callable[[dict], float] | None = None) -> dict:
-    """Run every phrasing in every corpus, fuse, rerank, cut.
+            prior: Callable[[dict], float] | None = None, merge: bool = True,
+            parallel: bool = True, pool_per_corpus: int | None = None) -> dict:
+    """Run every phrasing in every corpus, fuse, rerank, merge by unit, cut.
 
     `searchers[corpus](phrasing)` returns that corpus's candidates (normalize_* dicts),
-    best first, and raises CorpusUnavailable when the corpus cannot be searched.
-    `scorer(question, docs)` returns one cross-encoder score per doc, or raises.
-    Returns {"results", "rrf_order", "notes", "per_corpus", "reranked", "n_candidates"}.
+    best first, and raises CorpusUnavailable when the corpus cannot be searched. The corpora
+    are searched on one thread each when `parallel`. `scorer(question, docs)` returns one
+    cross-encoder score per doc, or raises; it gets at most MAX_POOL docs per call.
+    `merge=False` keeps every passage as its own entry (the older behaviour).
+    Returns {"results", "rrf_order", "notes", "per_corpus", "reranked", "n_candidates", "n_units"}.
     """
     n_results = max(1, min(int(n_results), MAX_N))
-    pool_n = min(max(30, n_results), MAX_POOL // max(1, len(searchers)))
+    # a merged list needs more candidates than entries: one unit often holds several passages
+    pool_n = min(max(30, 3 * n_results), pool_per_corpus or POOL_PER_CORPUS)
     notes: list[str] = []
     pool: list[dict] = []
     per_corpus: dict[str, dict] = {}
-    for corpus in CORPORA:
-        fn = searchers.get(corpus)
-        if fn is None:
+    active = [(c, searchers[c]) for c in CORPORA if searchers.get(c) is not None]
+    if parallel and len(active) > 1:
+        with ThreadPoolExecutor(max_workers=len(active)) as ex:
+            done = list(ex.map(lambda cf: _search_corpus(cf[1], queries, cf[0]), active))
+    else:
+        done = [_search_corpus(fn, queries, corpus) for corpus, fn in active]
+    for (corpus, _fn), (fused, failures, cnotes) in zip(active, done):
+        notes += cnotes
+        if fused is None:
             continue
-        runs, failures = [], 0
-        for q in queries:
-            try:
-                runs.append(fn(q))
-            except CorpusUnavailable as e:
-                notes.append(f"{corpus}: not searched ({e})")
-                runs = None
-                break
-            except Exception as e:  # noqa: BLE001 — one bad corpus must not sink the call
-                failures += 1
-                if failures == 1:
-                    notes.append(f"{corpus}: a search failed ({type(e).__name__}: {str(e)[:120]})")
-                runs.append([])
-        if runs is None:
-            continue
-        fused = fuse(runs)
         per_corpus[corpus] = {"candidates": len(fused), "failures": failures}
         pool += fused[:pool_n]
 
     reranked = False
     if scorer is not None and len(pool) > 1:
         try:
-            scores = scorer(question, [rerank_doc(c) for c in pool])
-            if len(scores) != len(pool):
-                raise ValueError(f"{len(scores)} scores for {len(pool)} docs")
+            docs = [rerank_doc(c) for c in pool]
+            scores: list[float] = []
+            for i in range(0, len(docs), MAX_POOL):
+                batch = docs[i:i + MAX_POOL]
+                part = scorer(question, batch)
+                if len(part) != len(batch):
+                    raise ValueError(f"{len(part)} scores for {len(batch)} docs")
+                scores += list(part)
             for c, s in zip(pool, scores):
                 c["rerank"] = round(float(s), 4)
                 c["final"] = float(s) + (prior(c) if prior else 0.0)
@@ -234,16 +334,20 @@ def collect(question: str, queries: list[str], searchers: dict[str, Callable[[st
             notes.append(f"not reranked ({type(e).__name__}: {str(e)[:120]})")
     rrf_order = sorted(pool, key=lambda c: -c["rrf"])
     ordered = sorted(pool, key=lambda c: (-c["final"], -c["rrf"])) if reranked else rrf_order
-    return {"results": ordered[:n_results], "rrf_order": rrf_order, "notes": notes,
-            "per_corpus": per_corpus, "reranked": reranked, "n_candidates": len(pool)}
+    units = merge_units(ordered) if merge else ordered
+    return {"results": units[:n_results], "rrf_order": rrf_order, "notes": notes,
+            "per_corpus": per_corpus, "reranked": reranked, "n_candidates": len(pool),
+            "n_units": len(units)}
 
 
 # --------------------------------------------------------------------------- rendering
 
 def render(question: str, queries: list[str], out: dict, *, roots: dict[str, str] | None = None,
-           excerpt_chars: int = EXCERPT_CHARS, describe: Callable[[dict], str] | None = None) -> str:
+           excerpt_chars: int = EXCERPT_CHARS, describe: Callable[[dict], str] | None = None,
+           at_hit: bool = True) -> str:
     """The list as compact Markdown: one block per passage with its corpus, location, how
-    many phrasings found it, and a short excerpt. `roots` says what each corpus's `file`
+    many phrasings found it, and a short excerpt that starts where the search matched
+    (`at_hit`; the head of the passage otherwise). `roots` says what each corpus's `file`
     paths are relative to."""
     results = out["results"]
     if not results:
@@ -253,7 +357,7 @@ def render(question: str, queries: list[str], out: dict, *, roots: dict[str, str
     by = ", ".join(f"{n} {c}" for c, n in counts.items() if n)
     lines = [f'# broad_search: "{question}" — {len(results)} passages ({by})', "",
              f"{len(queries)} phrasings × {len(out['per_corpus'])} corpora, "
-             f"{out['n_candidates']} candidates pooled, "
+             f"{out['n_candidates']} candidates pooled into {out.get('n_units', out['n_candidates'])} units, "
              + ("ordered by the cross-encoder against the question" if out["reranked"]
                 else "ordered by rank fusion (not reranked)")
              + ". 'hit' = how many phrasings found the passage."]
@@ -280,7 +384,14 @@ def render(question: str, queries: list[str], out: dict, *, roots: dict[str, str
         prov = describe(r) if describe else ""
         if prov:
             lines.append(f"   source: {prov}")
-        ex = excerpt(r.get("text", ""), excerpt_chars) if excerpt_chars > 0 else ""
+        also = r.get("also") or []
+        if also:
+            lines.append("   also in this file: " + "; ".join(also[:4])
+                         + (f"; +{len(also) - 4} more" if len(also) > 4 else ""))
+        ex = ""
+        if excerpt_chars > 0:
+            ex = (hit_excerpt(r.get("text", ""), r.get("hit", ""), excerpt_chars) if at_hit
+                  else excerpt(r.get("text", ""), excerpt_chars))
         if ex:
             lines.append("   " + ex.replace(chr(10), chr(10) + "   "))
         lines.append("")

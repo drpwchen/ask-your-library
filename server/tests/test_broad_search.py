@@ -174,13 +174,13 @@ def test_collect_pool_and_result_limits():
     out = BS.collect("q", ["q"], {"textbook": lambda q: many}, n_results=5)
     assert len(out["results"]) == 5 and out["n_candidates"] == 30           # pool floor
     out = BS.collect("q", ["q"], {"textbook": lambda q: many}, n_results=70)
-    assert len(out["results"]) == 70 and out["n_candidates"] == 70
+    assert len(out["results"]) == 70 and out["n_candidates"] == BS.POOL_PER_CORPUS   # 3 x n, capped
     out = BS.collect("q", ["q"], {"textbook": lambda q: many}, n_results=10 ** 6)
     assert len(out["results"]) == BS.MAX_N
 
 
-def test_pool_never_exceeds_what_the_reranker_scores_per_request():
-    big = {c: (lambda q, c=c: [_c(c, f"{c}{i}") for i in range(150)]) for c in BS.CORPORA}
+def test_pool_is_scored_in_batches_the_reranker_accepts():
+    big = {c: (lambda q, c=c: [_c(c, f"{c}{i}") for i in range(200)]) for c in BS.CORPORA}
     sizes = []
 
     def scorer(question, docs):
@@ -188,8 +188,113 @@ def test_pool_never_exceeds_what_the_reranker_scores_per_request():
         return [float(i) for i in range(len(docs))]
 
     out = BS.collect("q", ["q"], big, n_results=100, scorer=scorer)
-    assert sizes == [3 * (BS.MAX_POOL // 3)] and sizes[0] <= BS.MAX_POOL
+    assert sum(sizes) == 3 * BS.POOL_PER_CORPUS and max(sizes) <= BS.MAX_POOL and len(sizes) == 3
     assert out["reranked"] and len(out["results"]) == 100
+    # a batch that comes back short fails the whole rerank softly
+    out = BS.collect("q", ["q"], big, n_results=100, scorer=lambda q, d: [1.0] * (len(d) - 1))
+    assert out["reranked"] is False and any("scores for" in n for n in out["notes"])
+
+
+# --------------------------------------------------------------------------- units
+
+def _p(corpus, key, file, section="", pages="", text="", hit="", **kw):
+    return {"corpus": corpus, "key": (corpus, key), "unit": (corpus, file), "file": file, "title": "Book",
+            "section": section, "pages": pages, "text": text, "hit": hit, "raw": {}, **kw}
+
+
+def test_same_chapter_is_one_entry_with_the_other_sections_listed():
+    def p(key, file, section, pages):
+        return _p("textbook", key, file, section, pages, text=key)
+
+    ch1 = [p("a1", "b/ch1.md", "Sec A", "p.1"), p("a2", "b/ch1.md", "Sec B", "p.9"),
+           p("a3", "b/ch1.md", "Sec B", "p.9")]
+    ch2 = [p("c1", "b/ch2.md", "Sec C", "p.20")]
+    scores = {"a1": 0.1, "a2": 0.9, "a3": 0.5, "c1": 0.4}
+    out = BS.collect("q", ["q", "p"], {"textbook": lambda q: ch1 + ch2 if q == "q" else ch1[1:2]},
+                     n_results=10, scorer=lambda q, docs: [scores[d.split(chr(10))[-1]] for d in docs])
+    assert [r["file"] for r in out["results"]] == ["b/ch1.md", "b/ch2.md"]
+    assert out["n_candidates"] == 4 and out["n_units"] == 2
+    first = out["results"][0]
+    assert first["key"][1] == "a2" and first["n_parts"] == 3        # the best passage represents the chapter
+    assert first["also"] == ["Sec B p.9", "Sec A p.1"]               # the others, best first, each once
+    assert first["n_hits"] == 2                                       # phrasing "p" found a2
+    text = BS.render("q", ["q", "p"], out)
+    assert "also in this file: Sec B p.9; Sec A p.1" in text and "4 candidates pooled into 2 units" in text
+    flat = BS.collect("q", ["q"], {"textbook": lambda q: ch1 + ch2}, n_results=10, merge=False)
+    assert len(flat["results"]) == 4 and flat["n_units"] == 4
+
+
+def test_merge_follows_fusion_order_when_not_reranked():
+    cands = [_p("textbook", "x", "f1.md"), _p("textbook", "y", "f2.md"), _p("textbook", "z", "f1.md")]
+    out = BS.collect("q", ["q"], {"textbook": lambda q: cands}, n_results=10)
+    assert [r["file"] for r in out["results"]] == ["f1.md", "f2.md"] and out["results"][0]["n_parts"] == 2
+
+
+def test_vault_sections_of_one_note_are_separate_units_but_subsections_merge():
+    r = {"file": "52/N.md", "note": "N", "folder": "52", "section": "A > A1", "excerpt": "first",
+         "parts": [{"section": "A > A1", "excerpt": "a1 text", "hit": "a1"},
+                   {"section": "A > A2", "excerpt": "a2 text", "hit": "a2"},
+                   {"section": "B", "excerpt": "b text", "hit": "b"}]}
+    cands = BS.vault_candidates(r)
+    assert [c["section"] for c in cands] == ["A > A1", "A > A2", "B"]
+    assert [c["text"] for c in cands] == ["a1 text", "a2 text", "b text"] and cands[2]["hit"] == "b"
+    assert cands[0]["unit"] == cands[1]["unit"] != cands[2]["unit"]
+    out = BS.collect("q", ["q"], {"vault": lambda q: cands}, n_results=10)
+    assert [c["section"] for c in out["results"]] == ["A > A1", "B"] and out["results"][0]["also"] == ["A > A2"]
+    one = BS.vault_candidates({"file": "f.md", "note": "n", "section": "S", "excerpt": "e"})
+    assert len(one) == 1 and one[0]["text"] == "e" and one[0]["unit"] == ("vault", "f.md", "S")
+
+
+# --------------------------------------------------------------------------- excerpt at the hit
+
+def test_excerpt_starts_one_line_above_the_matched_passage():
+    text = "\n".join(f"line {i:02d} of the section" for i in range(40))
+    hit = "line 20 of the section\nline 21 of the section"
+    ex = BS.hit_excerpt(text, hit, 200)
+    assert ex.startswith("…\nline 19 of the section\nline 20") and "line 00" not in ex
+    short, long_ = BS.hit_excerpt(text, hit, 100), BS.hit_excerpt(text, hit, 400)
+    assert long_.startswith(short.rstrip("…")) and short.endswith("…")       # n never moves the start
+    assert BS.hit_excerpt(text, "line 00 of the section", 80) == BS.excerpt(text, 80)   # match at the head
+    assert BS.hit_excerpt(text, "", 80) == BS.excerpt(text, 80)              # no hit known
+    assert BS.hit_excerpt(text, "not in the text at all, really", 80) == BS.excerpt(text, 80)
+    spaced = "x\n" * 3 + "alpha   beta\ngamma  delta epsilon zeta\nrest\n" + "y\n" * 3
+    got = BS.hit_excerpt(spaced, "alpha beta gamma delta epsilon zeta", 100)   # whitespace differs: still found
+    assert got.splitlines()[:3] == ["…", "x", "alpha   beta"]
+
+
+def test_render_shows_the_hit_not_the_head():
+    text = "\n".join(f"filler line {i}" for i in range(30)) + "\nTHE MATCH is here\nafter"
+    c = _p("textbook", "a", "b/ch.md", "S", "", text=text, hit="THE MATCH is here")
+    out = BS.collect("q", ["q"], {"textbook": lambda q: [c]})
+    assert "THE MATCH is here" in BS.render("q", ["q"], out, excerpt_chars=120)
+    assert "THE MATCH" not in BS.render("q", ["q"], out, excerpt_chars=120, at_hit=False)
+
+
+# --------------------------------------------------------------------------- parallel search
+
+def test_corpora_are_searched_at_the_same_time_and_order_is_kept():
+    import threading
+    import time
+    barrier = threading.Barrier(3, timeout=10)         # only passes when all three searches run together
+    seen = []
+
+    def mk(corpus):
+        def fn(q):
+            if q == "q":
+                barrier.wait()
+            seen.append((corpus, q))
+            return [_c(corpus, f"{corpus}-{q}")]
+        return fn
+
+    t0 = time.time()
+    out = BS.collect("q", ["q", "p"], {c: mk(c) for c in BS.CORPORA}, n_results=10)
+    assert time.time() - t0 < 8 and len(seen) == 6
+    assert list(out["per_corpus"]) == list(BS.CORPORA)          # results are collected in corpus order
+    for c in BS.CORPORA:                                # one corpus: its phrasings stay in order
+        assert [q for cc, q in seen if cc == c] == ["q", "p"]
+    seen.clear()
+    BS.collect("q", ["p"], {c: (lambda q, c=c: seen.append(c) or []) for c in BS.CORPORA}, parallel=False)
+    assert seen == list(BS.CORPORA)                     # serial: corpus order
 
 
 # --------------------------------------------------------------------------- render
@@ -271,8 +376,12 @@ if mcp_server is not None:
 
         def vault_raw(arguments, ctx=None):
             calls["vault"].append(dict(arguments))
-            return {"results": [{"file": "52Med/N.md", "note": "N", "section": "H", "folder": "52Med",
-                                 "excerpt": "vault excerpt " + arguments["query"]}]}
+            row = {"file": "52Med/N.md", "note": "N", "section": "H", "folder": "52Med",
+                   "excerpt": "vault excerpt " + arguments["query"]}
+            if arguments.get("split_sections"):
+                row["parts"] = [{"section": "H", "excerpt": row["excerpt"], "hit": "excerpt"},
+                                {"section": "Other", "excerpt": "second section text", "hit": "second"}]
+            return {"results": [row]}
 
         def score(q, docs, max_length=512):
             calls["score"].append((q, len(docs)))
@@ -308,7 +417,11 @@ if mcp_server is not None:
         assert [c["query"] for c in calls["vault"]] == ["Q0", "Q1", "Q2"]
         assert all(c["rerank"] is False and c["n_results"] == BS.PER_QUERY_N for c in calls["textbook"])
         assert calls["vault"][0]["include_excerpt"] is True
-        assert calls["score"] == [("Q0", 4 + 4 + 1)]   # 3 phrasings: 3 own + 1 shared passage per passage corpus, 1 note
+        # 3 phrasings: 3 own + 1 shared passage per passage corpus, and the note's 2 sections
+        assert calls["score"] == [("Q0", 4 + 4 + 2)]
+        assert calls["vault"][0]["sections_per_note"] == BS.VAULT_SECTIONS and calls["vault"][0]["split_sections"]
+        assert "[vault] [[N]] · Other" in text and "second section text" in text
+        assert text.count("(textbook/x1.md)") == 1 and "also in this file" in text   # same chapter: one entry
         assert text.startswith('# broad_search: "Q0"')
         assert "[textbook] **Book**" in text and "[lecture]" in text and "[vault] [[N]]" in text
         assert "hit 3/3" in text                      # the shared passage and the vault note: every phrasing
