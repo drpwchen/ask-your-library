@@ -44,6 +44,11 @@ so it deliberately does not track these tags.
   `VAULT_SEARCH_RG`; without it the call says so and runs without the sweep. A scan that is not done
   after `VAULT_SEARCH_LEXICAL_TIMEOUT` seconds (default 30; a corpus not read since the disk cache
   was dropped can take a minute) keeps what it found and says so.
+  Measured on the same 18 questions with the same terms: at `n_results` = 100 the sweep finds
+  0.55 of the relevant sections, 0.39 before this change and at least 0.45 with only the unit merge and
+  the vault sections (16 of 18 questions higher than before); at the default 40 it finds the
+  same as without the sweep (0.295) and fewer of the originally judged sections (0.38 against
+  0.44): use it with longer lists. A call with the sweep takes about 23 s, one without 16 s.
 - **`VAULT_SEARCH_REWRITE_CMD`** (optional): when a `broad_search` call carries no `queries`, this
   command writes the phrasings. It receives the question on stdin and prints one phrasing per line
   (`VAULT_SEARCH_REWRITE_N` of them, default 8; `VAULT_SEARCH_REWRITE_TIMEOUT`, default 60 s); no
@@ -65,9 +70,10 @@ so it deliberately does not track these tags.
   - The three corpora are searched at the same time (each one phrasing after the other) and
     the candidate pool is 3 x `n_results` per corpus, at most 150, scored in batches of 200.
   - Measured on the same 18 questions and judged relevant sections as before, default
-    `n_results` = 40: 0.314 of the relevant sections found (0.255 before), 0.442 of the
-    original judged set (0.429), precision 0.47 (0.47), median call 16 s (25 s). Sections the
-    judge never saw count as not relevant, so recall is a lower bound.
+    `n_results` = 40: 0.295 of the relevant sections found (0.239 before; 15 questions higher,
+    2 lower), 0.442 of the originally judged ones (0.429), precision 0.474 (0.475), median call
+    16 s (25 s). The set of judged-relevant sections grew while measuring (a blind judge scored
+    every new section a list showed), so all lists are scored against the final set.
 
 ### Known limitation (measured, not fixed)
 - Chapter files are chunked one by one, so a sentence that runs over a chapter-file boundary
