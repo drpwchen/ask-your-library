@@ -66,10 +66,11 @@ so it deliberately does not track these tags.
   one call. Contract: JSON `{"question", "passages": [{"id", "text"}]}` on stdin, JSON
   `[{"id", "g"}]` on stdout.
   Measured on the author's library (18 broad questions, one blind judge, only `question` passed so
-  the rewrite command wrote the phrasings and `terms`): against the ungraded default list
-  (`n_results` 40), recall of the judged-relevant passages 0.288 → 0.380 (14 questions higher, 3
+  the rewrite command wrote the phrasings and `terms`): against the previous default call
+  (`n_results` 40, eight phrasings passed by the caller, no `terms`, no grading), recall of the judged-relevant passages 0.288 → 0.380 (14 questions higher, 3
   lower), precision 0.474 → 0.720 (17 higher, 1 lower), 20.3k → 18.2k characters, one call 16 s →
-  36 s (rewrite, sweep and grading included), about US$0.008 per question with the example
+  36 s (rewrite, sweep and grading included; how much of the gain comes from grading alone was
+  not measured separately), about US$0.008 per question with the example
   commands on a small model. A stronger grading model did not help: it was stricter, not better.
 
 ### Changed

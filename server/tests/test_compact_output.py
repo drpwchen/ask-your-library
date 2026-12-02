@@ -109,3 +109,14 @@ def test_vault_excerpts_whole_for_the_first_notes_only(monkeypatch):
 def test_vault_search_schema_offers_graph_details():
     vs = next(t for t in M.TOOLS if t["name"] == "vault_search")
     assert "include_graph_details" in vs["inputSchema"]["properties"]
+
+
+def test_vault_short_excerpt_starts_at_the_match(monkeypatch):
+    out = _vault_out()
+    hit = "THE MATCHED VAULT PASSAGE with enough words"
+    out["results"][3]["excerpt"] = "HEADLINE\n" + "intro words. " * 80 + "\nline above\n" + hit + "\nmore"
+    out["results"][3]["hit"] = hit
+    monkeypatch.setattr(M, "_vault_search_raw", lambda args, ctx=None: out)
+    monkeypatch.setattr(M, "FULL_RESULTS", 2)
+    text = M._vault_search({"query": "q", "include_excerpt": True})
+    assert hit in text and "HEADLINE" not in text

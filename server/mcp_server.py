@@ -493,13 +493,13 @@ def format_vault_markdown(results: list[dict], query: str, *,
         if include_excerpt and r.get("excerpt"):
             ex = r["excerpt"]
             if full_results and full_results > 0 and i > full_results:
-                short = BS.excerpt(ex, excerpt_chars)
+                short = BS.hit_excerpt(ex, r.get("hit", ""), excerpt_chars)
                 if len(short) < len(ex):
                     ex = short
                     n_short += 1
             lines.append(f"   {ex}")
     if n_short:
-        lines += ["", f"> notes {full_results + 1}-{len(results)} show the start of the section only: "
+        lines += ["", f"> notes {full_results + 1}-{len(results)} show part of the section, from the match: "
                       f"open the note for the rest."]
     if graph_linked:
         lines += ["", "graph-linked: " + ", ".join(f"[[{n}]]" for n in graph_linked)]
@@ -1826,7 +1826,9 @@ def _vault_search_raw(arguments: dict, ctx: dict | None = None) -> dict:
     for r in formatted:
         r.pop("_sections", None)
         r.pop("_pid", None)
-        r.pop("_child", None)
+        child = r.pop("_child", None)
+        if child:
+            r["hit"] = child           # the passage that matched: a cut excerpt starts there
 
     # Rerank with path + recency + relation weighting. A hybrid ranking is
     # ordered by its fused (RRF) score under the same weights; `similarity`
