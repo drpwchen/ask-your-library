@@ -41,9 +41,9 @@ so it deliberately does not track these tags.
   around their first hits, and the cross-encoder scores each window against the question together
   with the semantic candidates. Only files the index holds and a search would show count (not a
   superseded edition, in the vault scope, not a cowork copy). It needs `rg` on PATH or
-  `VAULT_SEARCH_RG`; without it the call says so and runs without the sweep. A scan that is not done
+  `VAULT_SEARCH_RG`; without it the call says so and runs without the sweep. A ripgrep run that is not done
   after `VAULT_SEARCH_LEXICAL_TIMEOUT` seconds (default 30; a corpus not read since the disk cache
-  was dropped can take a minute) keeps what it found and says so.
+  was dropped can take a minute; a folder needs up to two runs) keeps what it found and says so.
   Measured on the same 18 questions with the same terms: at `n_results` = 100 the sweep finds
   0.55 of the relevant sections, 0.39 before this change and at least 0.45 with only the unit merge and
   the vault sections (16 of 18 questions higher than before); at the default 40 it finds the

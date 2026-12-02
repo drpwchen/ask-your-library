@@ -32,7 +32,7 @@ HIT_LINES = 3             # first matching lines of a file that get a window
 MAX_WINDOWS = 2           # windows per file
 WINDOW_BEFORE = 5
 WINDOW_AFTER = 12
-SCAN_TIMEOUT = float(os.environ.get("VAULT_SEARCH_LEXICAL_TIMEOUT", "30"))   # seconds per corpus folder
+SCAN_TIMEOUT = float(os.environ.get("VAULT_SEARCH_LEXICAL_TIMEOUT", "30"))   # seconds per ripgrep run (two per corpus folder at most)
 
 
 # --------------------------------------------------------------------------- terms
