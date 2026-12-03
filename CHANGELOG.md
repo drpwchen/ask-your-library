@@ -10,6 +10,8 @@ so it deliberately does not track these tags.
 
 ## [Unreleased]
 
+## [3.6.0] — 2026-12-03 — `broad_search`: one call collects a topic across all three corpora; everyday searches return about half the text
+
 ### Added
 - **Page-boundary check (`eval/boundary_check.py`).** A two-file fixture book, chunked with the
   indexer's own chunker, with each passage's citation rendered the way `textbook_search`
@@ -113,11 +115,12 @@ so it deliberately does not track these tags.
 ### Known limitation (measured, not fixed)
 - Chapter files are chunked one by one, so a sentence that runs over a chapter-file boundary
   is split into two passages, each citing only its own printed page. On the author's corpus
-  a heuristic (file ends without sentence punctuation, next file starts lower-case) finds 153
-  such boundaries in 28 books; four checked by hand were all real, and none had a passage
-  holding the whole sentence. The likely fix is in the splitter (cut at the heading line, not
-  at the top of its page); it would change the chunks of the affected books, so it waits for a
-  re-split, a re-index and a re-run of the evaluation.
+  a heuristic (file ends without sentence punctuation, next file starts lower-case) flags 153
+  candidate boundaries in 28 books. Not every candidate is real (at least two are blank
+  pages); four checked by hand were real, and none had a passage holding the whole sentence.
+  The likely fix is in the splitter (cut at the heading line, not at the top of its page); it
+  would change the chunks of the affected books, so it waits for a re-split, a re-index and a
+  re-run of the evaluation.
 
 ### Measured (recall only, the author's library, 18 broad questions, one blind judge)
 - One call at the default length (40 passages, about 36 sections) found 0.34 of the relevant

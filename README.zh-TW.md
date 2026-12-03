@@ -106,6 +106,7 @@ Obsidian 內建搜尋是字面比對——它找你打的字。但你幾個月�
 | 本機執行 **[Ollama](https://ollama.com)** | 提供 embedding（以及選用的地端對話）。`bge-m3` 在 **CPU** 上就跑得動，GPU 只是加速大量索引。 |
 | **Obsidian** | 用側欄 plugin。也可不開 plugin，純用 MCP/HTTP API headless 使用。 |
 | **Claude CLI**（選用） | 只有 Hybrid／Free 對話需要。Vault 模式對話改用地端模型。 |
+| **[ripgrep](https://github.com/BurntSushi/ripgrep)**（選用） | 只有 `broad_search` 的詞彙掃描（`terms`）需要。沒有 `rg` 時，回覆會註明、照常搜但不掃描。 |
 | 一台**常開的機器**（選用） | 若想讓手機或其他裝置也能搜尋／對話，就把 server 跑在常開的 PC／NAS 上。單機使用的話，開 Obsidian 時順手啟動即可。 |
 
 先把 embedding 模型拉下來：
@@ -168,6 +169,8 @@ claude mcp add vault-search -- C:\path\to\ask-your-library\.venv\Scripts\python.
 要填 **Step 0 那個 venv 裡 Python 的絕對路徑**（在啟用的 venv 裡跑 `python -c "import sys; print(sys.executable)"` 就會印出來）。MCP client 是自己啟動 server、不經過你的 shell：那裡的 `python` 可能是另一個沒裝 `lancedb` 的直譯器，server 就會連不上。
 
 之後 Claude Code（或任何 MCP client）就能呼叫 `vault_search`、`vault_related`、`vault_similar`、`vault_stats`、`textbook_search`，以及（若你有索引演講語料）`lecture_search`，全部背後共用同一份地端索引、Personalized PageRank 擴展與重新排序。
+
+**回覆預設精簡。** `textbook_search` 與 `lecture_search` 只有前 3 筆給完整小節；其餘各附一段從命中處開始的 300 字摘錄，結尾一行說明怎麼拿全文：加 `full_parent=true` 再叫一次（每節都給完整），或直接開檔。`vault_search` 不再附抽出的 `entities:`、`relations:` 區塊，要的話加 `include_graph_details=true`；加 `include_excerpt=true` 時，前 3 篇筆記給完整段落，其餘給開頭 300 字。結果清單與順序不變，變的只是每筆附多少文字。由 `VAULT_SEARCH_FULL_RESULTS`（預設 3；0＝每筆都完整，即 3.6.0 以前的行為）與 `VAULT_SEARCH_SHORT_EXCERPT_CHARS`（預設 300）設定。
 
 **一次撈完一個主題：`broad_search`。** 請模型「列出 X 的所有標準」時，它常常把 `textbook_search`、`lecture_search`、`vault_search` 輪流叫很多次，每次只換一種問法。`broad_search` 把這個迴圈收成一次呼叫：給 `question`，再視需要給 `queries`（其他問法：英文術語與中文說法、口語與術語，最多 12 句）。每句問法都會在每個存在的語料裡搜；各語料的排名用 reciprocal rank 合併；若有設定 reranker，合併後的候選會依原問題用 cross-encoder 重新打分（沒設就維持合併順序，回覆裡會註明）；最後回傳一份清單（`n_results`，預設 40，上限 100），同一章（或同一篇筆記的同一節）只出現一筆，其他命中的段落列在 `also in this file` 那一行；每筆有語料、檔案、位置、被幾句問法找到、以及從命中處開始的一小段摘錄（`excerpt_chars`，預設 300，要看全文請開檔）。沒給 `queries` 時，設定 `VAULT_SEARCH_REWRITE_CMD`，伺服器就向該指令要問法：它從 stdin 收到問題、每行印一句問法；`examples/rewrite_queries_anthropic.py` 是一個現成的（問題會送出本機，含病人資料的別用）。`terms`（最多 25 個相關段落會字面出現的詞：英文術語、人名病名、縮寫、繁中詞）會再加一條詞彙掃描：用 [ripgrep](https://github.com/BurntSushi/ripgrep)（`rg` 在 PATH 上，或設 `VAULT_SEARCH_RG`）掃語料資料夾，命中最多個詞的前 300 個檔案併進候選，撈得到語意搜尋排很後面的段落；改寫指令也可以多印一行 `terms: a | b | c` 達到同樣效果（範例指令會印）。掃描超過 `VAULT_SEARCH_LEXICAL_TIMEOUT` 秒（預設 30）還沒跑完，就用已找到的。大索引上一次呼叫要幾十秒：每句問法約搜三次，三個語料同時搜。也可以讓伺服器在回覆前先把清單分級：設定 `VAULT_SEARCH_GRADE_CMD` 為一個指令，它從 stdin 讀 JSON `{"question", "passages": [{"id", "text"}]}`、印出 `[{"id", "g"}]`（每段 0–3 分）；`examples/grade_passages_anthropic.py` 是一個現成的（會把問題與短摘錄送給小型 Claude 模型，所以不能離開本機的資料夾要列在 `VAULT_SEARCH_GRADE_SKIP`，那些筆記不送出、照原名次留在清單上標 `not graded`）。前 100 個單位會被分級，2 分以下的丟掉，模型只讀到真的在談這個問題的段落。沒設這個指令就一切照舊。
 
@@ -346,6 +349,7 @@ python graph_builder.py --ner      # 選用：scispaCy/NER 實體抽取
 - 超大 vault 在純 CPU 上建索引很慢；索引建好之後搜尋很快。
 - Vault 模式對話的品質取決於你選的本機模型；Hybrid／Free 對話需要 `claude` CLI。
 - 它只搜尋你建過索引的內容，不負責取得或轉換教科書與演講（見上面的相關工具）。
+- 章節檔是一個一個切塊的，所以跨章節檔邊界的句子會被拆成兩段，各自只引用自己那一頁。這是已知、尚未修的問題；`eval/boundary_check.py` 會測它（見 `CHANGELOG.md` 的 3.6.0）。
 - 為了相容，環境變數（`VAULT_SEARCH_*`）、MCP server／tool 名稱與 `~/.vault-search` 仍沿用舊名 vault-search。
 
 ---
