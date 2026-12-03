@@ -91,7 +91,7 @@ Obsidian 內建搜尋是字面比對——它找你打的字。但你幾個月�
 - **`scoring.py`** 對原始向量結果重新排序，可選的**路徑加權**（讓你更信任某些資料夾）、**時近性**（新筆記排前面）、**關係**加權。
 - **`ppr.py`** 用 **Personalized PageRank** 在 `[[wiki-link]]` 圖上排序筆記——HippoRAG / LinearRAG 風格的 random walk with restart。它驅動 **Related Notes** 與多跳的**查詢擴展**（以語意搜尋的 top 命中為種子做隨機遊走），找出純向量相似度漏掉的相關筆記。在作者的 vault 上，相較於樸素的 1-hop／共享連結擴展，sparse-bridge recall@10 從 ~60% 提升到 ~84%。
 - **`api_server.py`** 服務 plugin：語意搜尋、找相似、單篇重新索引，以及對話（含檢索增強的 context）。
-- **`mcp_server.py`** 把同一套搜尋以 MCP 工具開給 Claude Code 等：`vault_search`、`vault_related`、`vault_similar`、`vault_stats`、`textbook_search`（設定了演講語料時再加 `lecture_search`），另有 `broad_search`：一次呼叫就把同一個問題的多種問法跑過三個語料。
+- **`mcp_server.py`** 把同一套搜尋以 MCP 工具開給 Claude Code 等：`vault_search`、`vault_related`、`vault_similar`、`vault_stats`、`textbook_search`（設定了演講語料時再加 `lecture_search`），另有 `broad_search`：一次呼叫就把同一個問題的多種問法跑過三個語料。呼叫端的模型每次都自己填 `queries`（數句不同問法）與 `terms`（相關段落會逐字出現的詞）；只有沒填 `queries` 時，伺服器才會用 Haiku 代為改寫（需已設定改寫指令）。
 - **選用 add-on：** 第二份長文**參考語料**（`textbook_indexer_v3.py`，parent-child 切塊、混合檢索、可選重排）與 `[[wikilink]]` + 實體的**知識圖譜**（`graph_builder.py`）。
 
 ---

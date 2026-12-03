@@ -10,6 +10,14 @@ so it deliberately does not track these tags.
 
 ## [Unreleased]
 
+### Changed
+- **`broad_search` tool description: the calling model should always fill `queries` and `terms`.**
+  The description (and the `queries` / `terms` parameter text) now tells the caller to
+  always fill queries and terms itself on every call: several phrasings of the question, and the
+  synonyms, abbreviations and English/Chinese words a relevant passage would literally contain. The Haiku
+  rewrite stays as the fallback, used only when no `queries` are given. Wording only; search
+  behaviour is unchanged. README and README.zh-TW say the same.
+
 ## [3.6.0] — 2026-12-03 — `broad_search`: one call collects a topic across all three corpora; everyday searches return about half the text
 
 ### Added

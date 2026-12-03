@@ -834,12 +834,13 @@ BROAD_TOOL = {
         "and the vault with every phrasing you give, fuses the rankings, re-scores the pool against your question "
         "with the local cross-encoder, and returns ONE list of passages (corpus, file, location, short excerpt). "
         "Use it first for 'list all / which / what are the criteria for ...' questions, instead of calling "
-        "textbook_search, lecture_search and vault_search over and over. Put your own phrasings in `queries` "
-        "(5-10 is good: English terms and Chinese wording, lay words and technical terms, synonyms, the "
-        "underlying conditions, mechanisms, management). Without `queries` the server writes the phrasings itself "
-        "when a rewrite command is configured. Put the words a relevant passage would literally contain in `terms` "
-        "(English terms, eponyms, abbreviations, Traditional Chinese terms) to also scan every file for them: that "
-        "reaches passages semantic search ranks low. A chapter or vault section is listed once, with an `also in "
+        "textbook_search, lecture_search and vault_search over and over. On every call, fill in both `queries` "
+        "and `terms` yourself. `queries`: several different phrasings of the question (5-10 is good: English and "
+        "Chinese wording, lay words and technical terms, synonyms, the underlying conditions, mechanisms, "
+        "management). `terms`: the words a relevant passage would literally contain (synonyms, abbreviations, "
+        "eponyms, English and Traditional Chinese terms), so every file is also scanned for them: that reaches "
+        "passages semantic search ranks low. Only when you give no `queries` does the server fall back to writing "
+        "the phrasings (and terms) itself with a Haiku rewrite, if a rewrite command is configured. A chapter or vault section is listed once, with an `also in "
         "this file` line; excerpts are short and start at the match, open the file for the full text. When the "
         "server grades lists (a `graded:` note at the end), passages a grader judged unrelated or only passing "
         "mentions are already removed: the list is meant to be read as is."),
@@ -849,7 +850,7 @@ BROAD_TOOL = {
             "question": {"type": "string",
                          "description": "The question as the user asked it. The final list is ranked against this text."},
             "queries": {"type": "array", "items": {"type": "string"},
-                        "description": f"Optional: more search phrasings, up to {BS.MAX_QUERIES} (Chinese, English, mixed). Each is searched in every corpus."},
+                        "description": f"Fill in on every call: several different phrasings of the question, up to {BS.MAX_QUERIES} (Chinese, English, mixed). Each is searched in every corpus. Without it the server falls back to a Haiku rewrite."},
             "n_results": {"type": "integer", "default": BS.DEFAULT_N,
                           "description": f"Length of the returned list (default {BS.DEFAULT_N}, max {BS.MAX_N}). "
                                          "When the server grades the list, the top units are graded "
@@ -865,7 +866,7 @@ BROAD_TOOL = {
             "corpus_type": {"type": "string",
                             "description": "Optional: restrict the textbook part to one source type, e.g. 'guideline'."},
             "terms": {"type": "array", "items": {"type": "string"},
-                      "description": (f"Optional: up to {LX.MAX_TERMS} words a relevant passage would literally contain "
+                      "description": (f"Fill in on every call: up to {LX.MAX_TERMS} words a relevant passage would literally contain "
                                       "(English terms, eponyms, abbreviations, synonyms, Traditional Chinese terms; 1-4 words "
                                       "each, specific, not 'treatment' or 'pain' alone). Every file that contains them is "
                                       "scanned for (case-insensitive, needs ripgrep on the server), the best "

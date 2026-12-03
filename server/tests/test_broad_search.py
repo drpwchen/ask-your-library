@@ -408,6 +408,14 @@ if mcp_server is not None:
         assert t["inputSchema"]["required"] == ["question"]
         assert t["inputSchema"]["properties"]["n_results"]["default"] == BS.DEFAULT_N
 
+    def test_tool_description_tells_the_caller_to_fill_queries_and_terms():
+        t = next(t for t in mcp_server.TOOLS if t["name"] == "broad_search")
+        d = t["description"]
+        assert "fill in both `queries` and `terms`" in d and "Haiku" in d
+        props = t["inputSchema"]["properties"]
+        assert "Fill in on every call" in props["queries"]["description"]
+        assert "Fill in on every call" in props["terms"]["description"]
+
     def test_one_call_searches_every_corpus_with_every_phrasing():
         with _patched() as calls:
             text = mcp_server.handle_tool_call("broad_search", {
