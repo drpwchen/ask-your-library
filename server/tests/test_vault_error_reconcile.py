@@ -1,4 +1,4 @@
-"""vault_indexer_v2: error-log entries get closed once their file is indexed.
+"""vault_indexer: error-log entries get closed once their file is indexed.
 
 Run directly (`python server/tests/test_vault_error_reconcile.py`) or under pytest.
 """
@@ -14,7 +14,7 @@ os.environ.setdefault("VAULT_PATH", _tmp)
 os.environ.setdefault("VAULT_SEARCH_DATA_DIR", _tmp)
 
 try:
-    import vault_indexer_v2 as V
+    import vault_indexer as V
 except ImportError:  # lancedb / ollama not installed
     V = None
 

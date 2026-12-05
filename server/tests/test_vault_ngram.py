@@ -1,6 +1,6 @@
 """The n-gram full-text column `text_ng` (3.5.0) and what follows the settings.
 
-- vault_indexer_v2 writes `text_ng` and builds its n-gram index on a new table,
+- vault_indexer writes `text_ng` and builds its n-gram index on a new table,
   keeps writing (without it) to a table built before 3.5.0, and
   `--migrate-ngram` upgrades such a table in place.
 - A hybrid vault search picks `text_ng` when the table has it ("auto"), and
@@ -26,7 +26,7 @@ import pyarrow as pa  # noqa: E402
 import pytest  # noqa: E402
 
 import mcp_server  # noqa: E402
-import vault_indexer_v2 as v2  # noqa: E402
+import vault_indexer as v2  # noqa: E402
 from config import VAULT_NGRAM_FTS_PARAMS  # noqa: E402
 
 Q = [1.0, 0.0, 0.0, 0.0]

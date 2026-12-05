@@ -18,7 +18,7 @@ prints it, and checks two sentences:
 A passage that holds any part of a sentence passes only if its citation covers every
 printed page the sentence is on.
 
-Stdlib only (plus server/chunker_v3, provenance, table_units): no index, Ollama or GPU.
+Stdlib only (plus server/textbook_chunker, provenance, table_units): no index, Ollama or GPU.
 
     python eval/boundary_check.py          # exit 1 only if a must-pass check fails
 
@@ -36,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
-import chunker_v3 as C  # noqa: E402
+import textbook_chunker as C  # noqa: E402
 import provenance as P  # noqa: E402
 
 BOOK = "Fixture_Boundary-Book_1e_2020"

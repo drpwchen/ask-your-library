@@ -1,7 +1,7 @@
 """
 v3 textbook chunker — line-accurate parents and children, tables as units.
 
-Why a new chunker instead of patching textbook_indexer's: that one turns a
+Why a new chunker instead of patching parent_child's: that one turns a
 parent into plain text before cutting children, so a child cannot know which
 lines (and therefore which pages) it came from; every child inherited its
 parent's page range, and a parent without H2 headings spanned the whole file
@@ -37,7 +37,7 @@ class Tok:
 
 
 def qwen_tok() -> Tok:
-    from textbook_indexer import get_tokenizer, tok_len
+    from parent_child import get_tokenizer, tok_len
 
     def window(text: str, max_tokens: int) -> list[str]:
         tk = get_tokenizer()

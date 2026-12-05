@@ -1,4 +1,4 @@
-"""Tests for the end-of-run Ollama unload in vault_indexer_v2.
+"""Tests for the end-of-run Ollama unload in vault_indexer.
 
 The indexer embeds with keep_alive="2h" so the model survives idle gaps between
 batches. Left alone, that also pins the embedding runner (~4 GB commit) for two
@@ -22,7 +22,7 @@ os.environ.setdefault("VAULT_PATH", tempfile.mkdtemp(prefix="vsearch_test_vault_
 
 import pytest  # noqa: E402
 
-import vault_indexer_v2 as v2  # noqa: E402
+import vault_indexer as v2  # noqa: E402
 
 
 class FakeClient:

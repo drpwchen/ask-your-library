@@ -167,7 +167,7 @@ def _mark_v3(db: Path, corpus_root: Path | None = None):
 def settings(tmp_path, monkeypatch):
     s = _settings(tmp_path)
     monkeypatch.setattr(corpus, "load_settings", lambda: s)
-    import textbook_indexer_v3 as V
+    import textbook_indexer as V
     monkeypatch.setattr(V, "live_paths", lambda: [s["textbook_db"], s["lecture_db"]])
     return s
 
@@ -238,7 +238,7 @@ def test_add_hint_when_env_points_at_unbuilt_db(tb, tmp_path, monkeypatch, capsy
     target = tmp_path / "data" / "textbook_db"
     s = _settings(tmp_path, textbook_db=target, textbook_db_set=True)
     monkeypatch.setattr(corpus, "load_settings", lambda: s)
-    import textbook_indexer_v3 as V
+    import textbook_indexer as V
     monkeypatch.setattr(V, "live_paths", lambda: [target])
     assert corpus.main(["add", str(tb), "--dry-run"]) == 2
     assert "Build first, then set it" in capsys.readouterr().out
@@ -261,9 +261,9 @@ lancedb = pytest.importorskip("lancedb")
 
 @pytest.fixture
 def fake_index(monkeypatch):
-    import chunker_v3 as C
-    import textbook_indexer_v3 as V
-    from test_v3_indexer_run import FakeEmbedder
+    import textbook_chunker as C
+    import textbook_indexer as V
+    from test_textbook_indexer_run import FakeEmbedder
     monkeypatch.setattr(V, "Embedder", FakeEmbedder)
     monkeypatch.setattr(C, "qwen_tok", C.whitespace_tok)
     monkeypatch.setattr(V, "truncate_tokens", lambda t, n: t)
@@ -325,7 +325,7 @@ def _shared_guideline_manifest(root: Path, own: bool = False) -> Path:
 
 
 def test_find_manifest_falls_back_to_shared_guideline_manifest(tb):
-    import textbook_indexer_v3 as V
+    import textbook_indexer as V
     g = _shared_guideline_manifest(tb)
     f = g / "ch01_Recommendations.md"
     m, rel = V.find_manifest(f, g, {})
@@ -371,7 +371,7 @@ def test_add_indexes_guideline_with_shared_manifest(tb, tmp_path, settings, fake
 def test_add_prints_the_whole_config_error(tb, tmp_path, monkeypatch, capsys):
     s = _settings(tmp_path, ok=False, error="RuntimeError: line one, e.g.\n  line two\nline three")
     monkeypatch.setattr(corpus, "load_settings", lambda: s)
-    import textbook_indexer_v3 as V
+    import textbook_indexer as V
     monkeypatch.setattr(V, "live_paths", lambda: [])
     assert corpus.main(["add", str(tb), "--db", str(tmp_path / "db")]) == 2
     out = capsys.readouterr().out

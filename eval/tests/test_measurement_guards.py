@@ -133,7 +133,7 @@ class _Mcp(A.McpSystem):
 
 def test_plain_text_vault_error_is_an_error():
     s = _Mcp({"vault_search": "No vault index found. Build one with `python server/indexer.py` (v1) "
-                              "or `python server/vault_indexer_v2.py` (v2).",
+                              "or `python server/vault_indexer.py` (v2).",
               "textbook_search": TB_OK})
     r = s.search("q", corpora=("vault", "textbook"))
     assert r["error"] and "vault_search" in r["error"]

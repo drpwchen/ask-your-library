@@ -1,4 +1,4 @@
-"""textbook_indexer_v3 end to end on a temp corpus, with a fake embedder.
+"""textbook_indexer end to end on a temp corpus, with a fake embedder.
 
 Covers the I3 rules on a real LanceDB: --book is never skipped by the hash
 cache, a file that became empty loses its rows, removed files are cleaned up,
@@ -14,8 +14,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 lancedb = pytest.importorskip("lancedb")
-import chunker_v3 as C  # noqa: E402
-import textbook_indexer_v3 as V  # noqa: E402
+import textbook_chunker as C  # noqa: E402
+import textbook_indexer as V  # noqa: E402
 
 DIM = 8
 

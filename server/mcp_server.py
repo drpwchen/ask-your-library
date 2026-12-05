@@ -35,10 +35,10 @@ from indexer import open_db, TABLE_NAME, EMBEDDING_MODEL, OLLAMA_HOST, QUERY_PRE
 from graph_builder import load_graph, get_neighbors
 from ppr import personalized_pagerank, related_notes
 
-# Textbook v2 constants. The vault v1 index uses its own model (bge-m3);
+# Textbook index constants. The vault v1 index uses its own model (bge-m3);
 # vault v2 uses the qwen3-family model imported further below.
-from textbook_indexer import (
-    TEXTBOOK_EMBEDDING_MODEL,
+from config import TEXTBOOK_EMBEDDING_MODEL
+from parent_child import (
     TEXTBOOK_QUERY_PREFIX,
     QUERY_TEMPLATE_VERSION,
     CHUNKING_VERSION,
@@ -54,7 +54,7 @@ from textbook_indexer import (
 # Vault v2 (parent-child chunking) — dual-track retrieval. The flag FILE decides
 # which index vault_search reads; absent flag = legacy v1 (`vault` table).
 # Toggle with `touch $VAULT_SEARCH_DATA_DIR/vault_v2.enabled` — no restart needed.
-from vault_indexer_v2 import (
+from vault_indexer import (
     VCHUNKS_TABLE,
     VPARENTS_TABLE,
     VAULT_QUERY_TEMPLATE_VERSION,
@@ -265,7 +265,7 @@ def get_corpus_tables(corpus: str):
     """(chunks, parents) for 'textbook' or 'lecture'; (None, None) when absent.
 
     The textbook tables carry VAULT_SEARCH_TEXTBOOK_TABLE_SUFFIX when the index
-    was built with a non-default model (textbook_indexer_v3.py --model)."""
+    was built with a non-default model (textbook_indexer.py --model)."""
     suffix = ""
     if corpus == "lecture":
         if not lecture_enabled():
@@ -1013,7 +1013,7 @@ def _row_similarity(row, query_vec=None) -> float:
 
 
 # v3 index columns copied onto a result when the row has them (see
-# textbook_indexer_v3.py). A v2 index has none of them; nothing breaks.
+# textbook_indexer.py). A v2 index has none of them; nothing breaks.
 V3_RESULT_FIELDS = (
     "source", "lineage", "chapter_id", "chapter_number", "section_kind",
     "pdf_page_start", "pdf_page_end", "printed_page_start", "printed_page_end",
@@ -1197,7 +1197,7 @@ def _textbook_search_v2_raw(arguments: dict, ctx: dict | None = None,
     if chunks_table is None:
         if corpus == "lecture":
             raise TextbookIndexMissing(f"Lecture index not found at {LECTURE_DB_PATH}.")
-        raise TextbookIndexMissing("Textbook v2 index not built. Run textbook_indexer.py first.")
+        raise TextbookIndexMissing("Textbook index not built. Run textbook_indexer.py (or corpus.py add) first.")
 
     # Embed query with Qwen3 instruction prefix; L2 normalize
     client = ollama.Client(host=OLLAMA_HOST)
@@ -1289,7 +1289,7 @@ def _textbook_search_v2_raw(arguments: dict, ctx: dict | None = None,
             "similarity": _row_similarity(row, query_embedding),
             **_row_leg_fields(row, retrieval, pos),
         }
-        # v3 provenance columns (textbook_indexer_v3.py); absent on a v2 index.
+        # v3 provenance columns (textbook_indexer.py); absent on a v2 index.
         for k in V3_RESULT_FIELDS:
             v = _opt(row, k)
             if v is not None:
@@ -1534,7 +1534,7 @@ def _vault_retrieve_v1(query: str, folder: str | None, fetch_n: int,
             )
         raise NoVaultIndex(
             "No vault index found. Build one with `python server/indexer.py` (v1) "
-            "or `python server/vault_indexer_v2.py` (v2)."
+            "or `python server/vault_indexer.py` (v2)."
         )
     table = get_table()
     query_embedding = embed_query(query)
@@ -1546,7 +1546,7 @@ def _vault_retrieve_v1(query: str, folder: str | None, fetch_n: int,
     return format_results(results_df, include_excerpt=include_excerpt)
 
 
-NGRAM_MIGRATE_HINT = "run `python server/vault_indexer_v2.py --migrate-ngram`"
+NGRAM_MIGRATE_HINT = "run `python server/vault_indexer.py --migrate-ngram`"
 
 
 def vault_fts_column(table) -> tuple[str, str | None]:
@@ -2252,7 +2252,7 @@ def handle_tool_call(name: str, arguments: dict, context: dict | None = None) ->
                     return (
                         "No vault index found. Build one with "
                         "`python server/indexer.py` (v1) or "
-                        "`python server/vault_indexer_v2.py` (v2)."
+                        "`python server/vault_indexer.py` (v2)."
                     )
                 table = get_table()
 

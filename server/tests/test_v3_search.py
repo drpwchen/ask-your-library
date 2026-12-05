@@ -90,7 +90,7 @@ def test_v2_index_gets_pdf_only_and_flag_from_text(db):
 
 
 def _v3_rows():
-    import textbook_indexer_v3 as V
+    import textbook_indexer as V
     cs, ps = V.schemas(DIM)
     base = dict(book="Book_2e", source="Book_2e", lineage="Book", chapter="Chapter 1 Gait",
                 chapter_id="Book_2e#ch1", chapter_number=1, section_path="Gait cycle",

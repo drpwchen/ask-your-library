@@ -39,7 +39,8 @@ def test_config_loads_without_vault_path(tmp_path):
     assert none is True and "setx VAULT_PATH" in msg and "export VAULT_PATH" in msg
 
 
-@pytest.mark.parametrize("script,args", [("vault_indexer_v2.py", ["--incremental"]),
+@pytest.mark.parametrize("script,args", [("vault_indexer.py", ["--incremental"]),
+                                         ("vault_indexer_v2.py", ["--incremental"]),
                                          ("indexer.py", []), ("graph_builder.py", [])])
 def test_vault_indexers_stop_with_full_message(tmp_path, script, args):
     r = run_py("", tmp_path, *args, script=script)

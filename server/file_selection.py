@@ -1,6 +1,6 @@
 """Which .md files of the textbook corpus actually get indexed.
 
-Split out of textbook_indexer.py so the rules can be exercised without importing
+Split out of the legacy textbook indexer (textbook_indexer_legacy.py) so the rules can be exercised without importing
 lancedb/ollama — see tests/test_file_selection.py.
 
 The selected set is authoritative: index_textbooks() derives `current_files_rel`

@@ -1,5 +1,5 @@
 """
-Vault index profile "v3" — pure helpers used by ``vault_indexer_v2.py --profile v3``.
+Vault index profile "v3" — pure helpers used by ``vault_indexer.py --profile v3``.
 
 The default profile ("v2") is untouched, so the nightly incremental run of an
 existing index behaves exactly as before. v3 is for a NEW database (Phase 4

@@ -50,9 +50,10 @@ from mcp_server import (
 )
 import books_meta
 import lecture_meta
-from vault_indexer_v2 import VCHUNKS_TABLE
-from textbook_indexer import (
-    TEXTBOOK_EMBEDDING_MODEL, TEXTBOOK_QUERY_PREFIX,
+from vault_indexer import VCHUNKS_TABLE
+from config import TEXTBOOK_EMBEDDING_MODEL
+from parent_child import (
+    TEXTBOOK_QUERY_PREFIX,
     QUERY_TEMPLATE_VERSION, CHUNKING_VERSION,
     CHUNKS_TABLE, PARENTS_TABLE, OLLAMA_NUM_CTX,
     CHILD_TARGET_TOKENS, CHILD_OVERLAP_TOKENS,
@@ -443,7 +444,7 @@ def search_textbooks(
     if chunks_table is None:
         return JSONResponse(
             status_code=503,
-            content={"error": "Textbook v2 index not built. Run textbook_indexer.py first."},
+            content={"error": "Textbook index not built. Run textbook_indexer.py (or corpus.py add) first."},
         )
 
     query_clean = _clean(query)
@@ -738,7 +739,7 @@ def reindex_note(req: ReindexRequest):
     # v2 incremental indexer instead — it finds this note by hash. Detached,
     # because embedding needs the model loaded and that is too slow to block on.
     if vault_v2_active():
-        script = str(Path(__file__).parent / "vault_indexer_v2.py")
+        script = str(Path(__file__).parent / "vault_indexer.py")
         kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
         if hasattr(subprocess, "CREATE_NO_WINDOW"):  # Windows only
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW

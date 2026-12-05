@@ -12,10 +12,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import chunker_v3 as C  # noqa: E402
+import textbook_chunker as C  # noqa: E402
 import provenance as P  # noqa: E402
 import table_units as T  # noqa: E402
-import vault_v3 as V3  # noqa: E402
+import vault_profile as V3  # noqa: E402
 
 TOK = C.whitespace_tok()
 
@@ -316,7 +316,7 @@ def test_watermark_removed_from_indexed_text():
 # --------------------------------------------------------------------------- indexer plumbing
 
 def _v3():
-    import textbook_indexer_v3 as V
+    import textbook_indexer as V
     return V
 
 
@@ -432,8 +432,8 @@ def test_scope_of():
 
 
 def test_vault_v3_profile_needs_its_own_db(tmp_path, monkeypatch):
-    import vault_indexer_v2 as VI
-    import textbook_indexer_v3 as V
+    import vault_indexer as VI
+    import textbook_indexer as V
     monkeypatch.setattr(V, "live_paths", lambda: [tmp_path / "lance_db"])
     for name in ("DB_PATH", "HASH_CACHE_PATH", "ERROR_LOG_PATH", "READY_MARKER_DIR", "PROFILE"):
         monkeypatch.setattr(VI, name, getattr(VI, name))  # restored after the test
@@ -457,8 +457,8 @@ def test_vault_v3_profile_needs_its_own_db(tmp_path, monkeypatch):
 def test_live_v3_db_is_writable_by_v3_only(tmp_path, monkeypatch):
     """After the switch-over the live textbook DB IS the v3 DB: the v3 indexer
     may update it; the v2 textbook indexer must refuse it."""
-    import textbook_indexer_v3 as V
-    import textbook_indexer as T2
+    import textbook_indexer as V
+    import textbook_indexer_legacy as T2
     live = tmp_path / "lance_db_v3"
     (live / "_v3_state").mkdir(parents=True)
     V.check_target(live, tmp_path / "corpus", [live])          # allowed

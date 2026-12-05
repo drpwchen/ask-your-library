@@ -92,7 +92,7 @@ Obsidian 內建搜尋是字面比對——它找你打的字。但你幾個月�
 - **`ppr.py`** 用 **Personalized PageRank** 在 `[[wiki-link]]` 圖上排序筆記——HippoRAG / LinearRAG 風格的 random walk with restart。它驅動 **Related Notes** 與多跳的**查詢擴展**（以語意搜尋的 top 命中為種子做隨機遊走），找出純向量相似度漏掉的相關筆記。在作者的 vault 上，相較於樸素的 1-hop／共享連結擴展，sparse-bridge recall@10 從 ~60% 提升到 ~84%。
 - **`api_server.py`** 服務 plugin：語意搜尋、找相似、單篇重新索引，以及對話（含檢索增強的 context）。
 - **`mcp_server.py`** 把同一套搜尋以 MCP 工具開給 Claude Code 等：`vault_search`、`vault_related`、`vault_similar`、`vault_stats`、`textbook_search`（設定了演講語料時再加 `lecture_search`），另有 `broad_search`：一次呼叫就把同一個問題的多種問法跑過三個語料。呼叫端的模型每次都自己填 `queries`（數句不同問法）與 `terms`（相關段落會逐字出現的詞）；只有沒填 `queries` 時，伺服器才會用 Haiku 代為改寫（需已設定改寫指令）。
-- **選用 add-on：** 第二份長文**參考語料**（`textbook_indexer_v3.py`，parent-child 切塊、混合檢索、可選重排）與 `[[wikilink]]` + 實體的**知識圖譜**（`graph_builder.py`）。
+- **選用 add-on：** 第二份長文**參考語料**（`textbook_indexer.py`，parent-child 切塊、混合檢索、可選重排）與 `[[wikilink]]` + 實體的**知識圖譜**（`graph_builder.py`）。
 
 ---
 
@@ -202,7 +202,7 @@ claude mcp add vault-search -- /abs/path/to/ask-your-library/.venv/bin/python /a
 | `VAULT_SEARCH_PATH_WEIGHTS` | `{}` | 在排序中加權／降權資料夾。 |
 | `VAULT_SEARCH_EXCLUDE_PATTERNS` | （無） | 預設把衍生筆記（草稿、暫存）排除在搜尋外。 |
 
-**vault 全文比對（選用）。** `VAULT_SEARCH_VAULT_RETRIEVAL=hybrid` 會讓 `vault_search`、chat 的 context 和 plugin 側欄（`/api/search`）都把向量與全文結果用 RRF 合併。全文那一側讀 `text_ng`：每個 chunk 文字的副本，建的是 2–3 字元的 n-gram 索引，所以藏在一長串中文裡的詞和縮寫也比得到；它由 `vault_indexer_v2.py` 建立與維護（`VAULT_SEARCH_VAULT_FTS_COLUMN` 預設 `auto`＝有 `text_ng` 就用）。3.5.0 以前建的索引沒有這欄，跑一次 `python server/vault_indexer_v2.py --migrate-ngram`（加上你建索引時用的 `--profile`／`--db`；不重嵌，幾秒）就補上——在那之前 hybrid 用的是一般的 `text`，搜尋 log 的 `fts_note` 會寫出來。`VAULT_SEARCH_VAULT_SECTIONS_PER_NOTE=k` 讓每篇筆記最多引 k 段；`VAULT_SEARCH_CHAT_VAULT_SECTIONS_PER_NOTE=k` 只套用在 chat 的 context（不設＝跟前者一樣）。k=3 大約讓 chat context 裡 vault 的部分變成兩倍，請確認你的 chat 模型吃得下。
+**vault 全文比對（選用）。** `VAULT_SEARCH_VAULT_RETRIEVAL=hybrid` 會讓 `vault_search`、chat 的 context 和 plugin 側欄（`/api/search`）都把向量與全文結果用 RRF 合併。全文那一側讀 `text_ng`：每個 chunk 文字的副本，建的是 2–3 字元的 n-gram 索引，所以藏在一長串中文裡的詞和縮寫也比得到；它由 `vault_indexer.py` 建立與維護（`VAULT_SEARCH_VAULT_FTS_COLUMN` 預設 `auto`＝有 `text_ng` 就用）。3.5.0 以前建的索引沒有這欄，跑一次 `python server/vault_indexer.py --migrate-ngram`（加上你建索引時用的 `--profile`／`--db`；不重嵌，幾秒）就補上——在那之前 hybrid 用的是一般的 `text`，搜尋 log 的 `fts_note` 會寫出來。`VAULT_SEARCH_VAULT_SECTIONS_PER_NOTE=k` 讓每篇筆記最多引 k 段；`VAULT_SEARCH_CHAT_VAULT_SECTIONS_PER_NOTE=k` 只套用在 chat 的 context（不設＝跟前者一樣）。k=3 大約讓 chat context 裡 vault 的部分變成兩倍，請確認你的 chat 模型吃得下。
 
 ### 怎麼讀分數：`similarity`、`rerank_score`、`retrieved_by`
 
@@ -255,21 +255,21 @@ VAULT_SEARCH_TEXTBOOK_DB_PATH=/home/you/.vault-search/textbook_db
 
 ```bash
 cd server
-python textbook_indexer_v3.py --corpus /path/to/corpus --db ~/.vault-search/textbook_db
-python textbook_indexer_v3.py --corpus /path/to/corpus --db ~/.vault-search/textbook_db --audit
+python textbook_indexer.py --corpus /path/to/corpus --db ~/.vault-search/textbook_db
+python textbook_indexer.py --corpus /path/to/corpus --db ~/.vault-search/textbook_db --audit
 ```
 
 再在 `.env` 加上 `VAULT_SEARCH_TEXTBOOK_DB_PATH=~/.vault-search/textbook_db`。
 
-`textbook_indexer_v3.py` 寫進自己的 DB（server 拿去做別的用途的 DB，例如 vault 的，它會拒寫），每個 chunk 記下語料根目錄、頁碼出處與表格單位，濾掉參考文獻，並建好混合檢索需要的全文索引。重跑只重新 embed 有變動的檔；`--book <資料夾>` 重建單本，`--audit` 逐章檢查有沒有漏。舊的 `textbook_indexer.py`（沒有全文索引、寫進 vault 的 DB）仍可用，但新功能不會再加在那裡。
+`textbook_indexer.py` 寫進自己的 DB（server 拿去做別的用途的 DB，例如 vault 的，它會拒寫），每個 chunk 記下語料根目錄、頁碼出處與表格單位，濾掉參考文獻，並建好混合檢索需要的全文索引。重跑只重新 embed 有變動的檔；`--book <資料夾>` 重建單本，`--audit` 逐章檢查有沒有漏。舊的 v2 indexer 改名為 `textbook_indexer_legacy.py`（沒有全文索引、寫進 vault 的 DB），仍可用但已停止維護，新功能不會再加在那裡。
 
 會新增 `textbook_search` 工具（MCP + HTTP）。輸出會註明 `file` 路徑是相對於哪個語料根目錄；工具說明附上來源衝突時的優先順序：同一本書較新版次優先，不比教科書版次舊的指引優先於教科書，單一研究不推翻指引或教科書共識——要點出分歧並兩邊都引用。重排之後，指引與較新的來源會再加一點分（`VAULT_SEARCH_RERANK_GUIDELINE_PRIOR`、`VAULT_SEARCH_RERANK_YEAR_PRIOR`；設 0 即關閉）。可用 boost 檔讓你信任的來源排前面——見 `examples/source_boost.example.json` 與 `VAULT_SEARCH_SOURCE_BOOST`。
 
 **書目表。** `books.json`（`VAULT_SEARCH_BOOKS_META`，範例見 `examples/books.example.json`）在查詢時併到教科書結果上：標成 `superseded`／`derivative` 的來源預設不出現（傳 `include_superseded` 才看得到）；`corpus_type` 可只搜指引；相似度打平時依 tier、年份排序。不必重建索引。
 
-**混合檢索與重排。** `textbook_search` 預設把向量與全文檢索結果用 RRF 合併（`VAULT_SEARCH_TEXTBOOK_RETRIEVAL=hybrid`；需要 `textbook_indexer_v3.py` 建的全文索引，沒有就退回純向量）。有 CUDA GPU 的話可再加 cross-encoder 重排：把 `VAULT_SEARCH_RERANK_PYTHON` 指向一個裝了 CUDA 版 `torch`＋`transformers` 的 Python，每次搜尋先取 50 筆，用 `BAAI/bge-reranker-v2-m3` 重新打分後留前 n 筆。模型跑在獨立行程（`server/reranker_service.py`）：第一次查詢時啟動（幾秒），閒置 10 分鐘自動結束，別的工作要 GPU lease 時立刻結束——這段期間的搜尋就是不重排。作者自己 435 題的教科書評測上 MRR 約 +0.08，每次查詢約 0.5 秒（RTX 3070 Ti）；`similarity` 仍是 cosine，cross-encoder 分數另放在 `rerank_score`。
+**混合檢索與重排。** `textbook_search` 預設把向量與全文檢索結果用 RRF 合併（`VAULT_SEARCH_TEXTBOOK_RETRIEVAL=hybrid`；需要 `textbook_indexer.py` 建的全文索引，沒有就退回純向量）。有 CUDA GPU 的話可再加 cross-encoder 重排：把 `VAULT_SEARCH_RERANK_PYTHON` 指向一個裝了 CUDA 版 `torch`＋`transformers` 的 Python，每次搜尋先取 50 筆，用 `BAAI/bge-reranker-v2-m3` 重新打分後留前 n 筆。模型跑在獨立行程（`server/reranker_service.py`）：第一次查詢時啟動（幾秒），閒置 10 分鐘自動結束，別的工作要 GPU lease 時立刻結束——這段期間的搜尋就是不重排。作者自己 435 題的教科書評測上 MRR 約 +0.08，每次查詢約 0.5 秒（RTX 3070 Ti）；`similarity` 仍是 cosine，cross-encoder 分數另放在 `rerank_score`。
 
-**演講語料。** `lecture` 種類的語料（[格式](docs/corpus-format.md#4-kind-lecture)）建進自己的 DB：`corpus.py add` 跑的是 `textbook_indexer_v3.py --corpus /path/to/lecture-corpus --db ~/.vault-search/lecture_db_v3`（`--corpus` 指向「子資料夾就是各門課」的那一層），並提示你把 `VAULT_SEARCH_LECTURE_DB_PATH` 指過去。之後就會多一個 `lecture_search` 工具，與 `textbook_search` 分開排名。每門課資料夾的 `_meta.md` 不會出現在結果裡；每筆結果帶 `date`、`speaker`、`course_title`，從該條目的 `Source:` 行解析（`Source: 2025-02-15 講者《課名》· …`），讀不出來的欄位留空，不猜。
+**演講語料。** `lecture` 種類的語料（[格式](docs/corpus-format.md#4-kind-lecture)）建進自己的 DB：`corpus.py add` 跑的是 `textbook_indexer.py --corpus /path/to/lecture-corpus --db ~/.vault-search/lecture_db_v3`（`--corpus` 指向「子資料夾就是各門課」的那一層），並提示你把 `VAULT_SEARCH_LECTURE_DB_PATH` 指過去。之後就會多一個 `lecture_search` 工具，與 `textbook_search` 分開排名。每門課資料夾的 `_meta.md` 不會出現在結果裡；每筆結果帶 `date`、`speaker`、`course_title`，從該條目的 `Source:` 行解析（`Source: 2025-02-15 講者《課名》· …`），讀不出來的欄位留空，不猜。
 </details>
 
 <details>
@@ -279,8 +279,8 @@ Step 0 的 `indexer.py` 是整篇筆記 embed。parent-child 索引比對小塊�
 
 ```bash
 cd server
-python vault_indexer_v2.py --profile v3 --db ~/.vault-search/lance_db_v3                 # 建立
-python vault_indexer_v2.py --profile v3 --db ~/.vault-search/lance_db_v3 --incremental   # 之後：只處理有變動的筆記
+python vault_indexer.py --profile v3 --db ~/.vault-search/lance_db_v3                 # 建立
+python vault_indexer.py --profile v3 --db ~/.vault-search/lance_db_v3 --incremental   # 之後：只處理有變動的筆記
 ```
 
 讓 server 改用它：
@@ -359,11 +359,12 @@ python graph_builder.py --ner      # 選用：scispaCy/NER 實體抽取
 ```
 server/      indexer · scoring · ppr · api_server · mcp_server   （核心三套組）
              mcp_thin.py                                    （省記憶體的 MCP client）
-             vault_indexer_v2 · vault_v3                    （筆記的 parent-child 索引、v3 profile）
+             vault_indexer · vault_profile                  （筆記的 parent-child 索引、v3 profile）
+             parent_child                                   （筆記索引與查詢共用的 parent-child 切塊）
              corpus.py                                      （檢查／加入語料資料夾）
-             textbook_indexer_v3 · chunker_v3 · provenance · table_units   （語料 indexer）
+             textbook_indexer · textbook_chunker · provenance · table_units   （語料 indexer）
              books_meta · lecture_meta · scope · reranker · reranker_service  （查詢端輔助）
-             textbook_indexer.py                            （舊版語料 indexer，留給 v2 DB）
+             textbook_indexer_legacy.py                     （已停止維護的 v2 語料 indexer，留給 v2 DB）
              graph_builder                                  （選用的知識圖譜）
              config.py                                      （所有設定，環境變數驅動）
              tests/                                         （pytest；不需索引、Ollama 或 GPU）

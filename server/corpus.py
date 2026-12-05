@@ -9,7 +9,7 @@ lecture-to-notes) write a corpus folder; this module is the one place that turns
 it into an index the server reads.
 
 ``check`` reads files only. ``add`` runs ``check``, then the v3 indexer
-(``textbook_indexer_v3.py --corpus <root> --db <db>``; re-runs re-embed only
+(``textbook_indexer.py --corpus <root> --db <db>``; re-runs re-embed only
 changed files), then its per-chapter ``--audit``, and finally prints the setting
 the server needs to read that database. The indexer's own live-database guard
 (``check_target``) applies unchanged; ``add`` adds one more refusal: a database
@@ -39,7 +39,7 @@ import lecture_meta  # noqa: E402
 FORMAT = "t2n-corpus/1"
 MARKER = "corpus.json"
 KINDS = ("textbook", "lecture")
-SKIP_BASENAMES = {"index.md"}          # same as textbook_indexer_v3.SKIP_BASENAMES
+SKIP_BASENAMES = {"index.md"}          # same as textbook_indexer.SKIP_BASENAMES
 FULL_TEXT = "full_text.md"
 HEAD_BYTES = 65536                      # page markers / Source lines sit near the top
 DEFAULT_DB_NAME = {"textbook": "textbook_db", "lecture": "lecture_db_v3"}
@@ -88,7 +88,7 @@ def _head(p: Path, n: int = HEAD_BYTES) -> str:
 
 
 def units(root: Path):
-    """(book, unit_dir) pairs exactly as textbook_indexer_v3.iter_units walks them."""
+    """(book, unit_dir) pairs exactly as textbook_indexer.iter_units walks them."""
     for d in sorted(p for p in root.iterdir() if p.is_dir()):
         if d.name == P.GUIDELINE_BOOK:
             for g in sorted(p for p in d.iterdir() if p.is_dir()):
@@ -378,7 +378,7 @@ def default_db(kind: str, s: dict) -> Path:
     """The database the server is already configured to read for this kind when
     that is a v3 database (so a re-run adds to it), else a new one under the
     data directory: textbook → textbook_db, lecture → lecture_db_v3."""
-    from textbook_indexer_v3 import is_v3_db
+    from textbook_indexer import is_v3_db
     configured = s.get(f"{kind}_db")
     if s.get(f"{kind}_db_set") and configured is not None and is_v3_db(configured):
         return Path(configured)
@@ -416,7 +416,7 @@ def indexer_argv(root: Path, db: Path, books_meta: str | None, no_gpu_lease: boo
 
 def _show(argv: list[str]) -> str:
     q = [f'"{a}"' if (" " in a or not a) else a for a in argv]
-    return f"python {HERE / 'textbook_indexer_v3.py'} " + " ".join(q)
+    return f"python {HERE / 'textbook_indexer.py'} " + " ".join(q)
 
 
 def env_lines(kind: str, db: Path, books_meta: str | None, s: dict) -> tuple[list[str], bool]:
@@ -461,7 +461,7 @@ def add(args) -> int:
     db = Path(args.db).expanduser() if args.db else default_db(kind, s)
     db = db.resolve()
 
-    import textbook_indexer_v3 as V
+    import textbook_indexer as V
     try:
         V.check_target(db, root, V.live_paths())
     except SystemExit as e:

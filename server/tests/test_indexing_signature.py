@@ -30,8 +30,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("VAULT_PATH", tempfile.mkdtemp(prefix="vsearch_test_vault_"))
 
 try:
-    import lancedb  # noqa: F401  (textbook_indexer imports it at module level)
-    import textbook_indexer
+    import lancedb  # noqa: F401  (textbook_indexer_legacy imports it at module level)
+    import parent_child
+    import textbook_indexer_legacy as textbook_indexer
 except ImportError:
     textbook_indexer = None
 
@@ -39,13 +40,17 @@ from config import template_version  # noqa: E402
 
 
 def _reload_textbook(**env):
-    """Re-import textbook_indexer with the given env vars applied."""
+    """Re-import the legacy textbook indexer with the given env vars applied.
+
+    The query prefix / template name are read by parent_child at import time and
+    the legacy module imports them by name, so both are reloaded, in order."""
     saved = {k: os.environ.get(k) for k in env}
     os.environ.update({k: v for k, v in env.items() if v is not None})
     for k, v in env.items():
         if v is None:
             os.environ.pop(k, None)
     try:
+        importlib.reload(parent_child)
         return importlib.reload(textbook_indexer)
     finally:
         for k, old in saved.items():

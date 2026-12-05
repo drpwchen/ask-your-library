@@ -98,8 +98,8 @@ SKIP_FOLDERS = set(_csv(
 DB_PATH = _path("VAULT_SEARCH_DB_PATH", str(DATA_DIR / "lance_db"))
 # The textbook tables can live in their own database (e.g. a rebuilt v3 index)
 # while the vault keeps DB_PATH. Default: the same database as the vault.
-# Only the SEARCH side and textbook_indexer_v3.py follow this; the legacy
-# textbook_indexer.py keeps writing to DB_PATH (lecture indexing relies on it).
+# Only the SEARCH side and textbook_indexer.py follow this; the deprecated
+# textbook_indexer_legacy.py keeps writing to DB_PATH.
 TEXTBOOK_DB_PATH = _path("VAULT_SEARCH_TEXTBOOK_DB_PATH", None) or DB_PATH
 OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 
@@ -152,10 +152,10 @@ VAULT_EXCERPT_CHARS = int(os.environ.get("VAULT_SEARCH_VAULT_EXCERPT_CHARS", "0"
 VAULT_RETRIEVAL = os.environ.get("VAULT_SEARCH_VAULT_RETRIEVAL", "vector").lower()
 # "auto" (default) = the n-gram column `text_ng` when the table has it, else
 # `text`. `text_ng` holds the child text again under its own n-gram (2-3
-# character) full-text index, built by vault_indexer_v2.py; n-grams match
+# character) full-text index, built by vault_indexer.py; n-grams match
 # Chinese terms and abbreviations that the word tokenizer cannot split. An
 # index built before 3.5.0 has no `text_ng` until
-# `vault_indexer_v2.py --migrate-ngram` adds it (no re-embedding).
+# `vault_indexer.py --migrate-ngram` adds it (no re-embedding).
 VAULT_FTS_COLUMN = os.environ.get("VAULT_SEARCH_VAULT_FTS_COLUMN", "auto")
 VAULT_NGRAM_COLUMN = "text_ng"
 # The n-gram index on VAULT_NGRAM_COLUMN (the settings measured on the vault
@@ -184,7 +184,7 @@ VAULT_QUERY_PREFIX = os.environ.get(
     "from the user's personal notes.\nQuery: ",
 )
 # Human-readable name for the query template above, recorded in the search log.
-# See `query_template_version()` in vault_indexer_v2.py: the logged value is this
+# See `query_template_version()` in vault_indexer.py: the logged value is this
 # name plus a short hash of the prefix, so the name can never claim one template
 # while a different prefix is actually in use.
 VAULT_QUERY_TEMPLATE_NAME = os.environ.get(
@@ -272,7 +272,7 @@ TEXTBOOK_ERROR_ARCHIVE = _path("VAULT_SEARCH_TEXTBOOK_ERRORS_ARCHIVE", str(DATA_
 BOOKS_META_PATH = _path("VAULT_SEARCH_BOOKS_META", str(DATA_DIR / "books.json"))
 # Retrieval used by textbook_search when the caller does not ask: "hybrid"
 # (default: vector + full-text fused with RRF), "vector" or "fts". Hybrid and
-# fts need a native full-text index on the chunks table (textbook_indexer_v3.py
+# fts need a native full-text index on the chunks table (textbook_indexer.py
 # builds one); without it the search falls back to vector and logs why.
 # (Default was "vector" before 2.12: hybrid beat it on every eval set.)
 TEXTBOOK_RETRIEVAL = os.environ.get("VAULT_SEARCH_TEXTBOOK_RETRIEVAL", "hybrid").strip().lower()
@@ -329,7 +329,7 @@ GRADE_DEPTH = int(os.environ.get("VAULT_SEARCH_GRADE_DEPTH", "100"))
 GRADE_TIMEOUT = float(os.environ.get("VAULT_SEARCH_GRADE_TIMEOUT", "90"))
 GRADE_SKIP = [p.strip().strip("/") for p in os.environ.get("VAULT_SEARCH_GRADE_SKIP", "").split(",") if p.strip()]
 # Table-name suffix for a textbook index built with a non-default embedding
-# model (textbook_indexer_v3.py --model ...), e.g. "__qwen3_embedding_4b".
+# model (textbook_indexer.py --model ...), e.g. "__qwen3_embedding_4b".
 # Set VAULT_SEARCH_TEXTBOOK_MODEL to the same model. Empty = the default tables.
 TEXTBOOK_TABLE_SUFFIX = os.environ.get("VAULT_SEARCH_TEXTBOOK_TABLE_SUFFIX", "").strip()
 

@@ -17,6 +17,31 @@ so it deliberately does not track these tags.
   synonyms, abbreviations and English/Chinese words a relevant passage would literally contain. The Haiku
   rewrite stays as the fallback, used only when no `queries` are given. Wording only; search
   behaviour is unchanged. README and README.zh-TW say the same.
+- **Server modules lose their version numbers; one implementation per job.** The current
+  indexers now carry the plain names, and the code that several of them shared moves out of
+  the old textbook indexer:
+
+  | before | now |
+  |---|---|
+  | `textbook_indexer_v3.py` | `textbook_indexer.py` |
+  | `chunker_v3.py` | `textbook_chunker.py` |
+  | `vault_indexer_v2.py` | `vault_indexer.py` |
+  | `vault_v3.py` | `vault_profile.py` |
+  | `textbook_indexer.py`: parent-child chunking, embedding helpers, textbook query constants | `parent_child.py` (moved unchanged) |
+  | `textbook_indexer.py`: the v2 textbook indexer command | `textbook_indexer_legacy.py` (deprecated) |
+
+  Commands: `python server/vault_indexer_v2.py …` and `python server/textbook_indexer_v3.py …`
+  still work. They are aliases that print a deprecation line and run the renamed command
+  with the same arguments, and will be removed in a later release, so update scheduled jobs
+  to the new names. `python server/textbook_indexer.py` is now the current indexer, which
+  requires `--corpus`. A legacy-style call such as `textbook_indexer.py --incremental` stops
+  with a usage error and writes nothing. To keep updating an old v2 textbook index, run
+  `textbook_indexer_legacy.py`. Code that imported `textbook_indexer`, `vault_indexer_v2`,
+  `chunker_v3` or `vault_v3` must import the new names. The aliases cannot be imported.
+  Index data does not change and nothing needs rebuilding: table names, `_v3_state`,
+  `--profile v3`, the `vault_v2.enabled` flag and every signature stay as they were.
+  `server/tests/test_no_versioned_modules.py` fails if any module under `server/` or `eval/`
+  imports a `*_v<N>` module again.
 
 ## [3.6.0] — 2026-12-03 — `broad_search`: one call collects a topic across all three corpora; everyday searches return about half the text
 

@@ -92,7 +92,7 @@ The design priority is **local-first and private**:
 - **`ppr.py`** ranks notes by **Personalized PageRank** over the `[[wiki-link]]` graph — a HippoRAG / LinearRAG-style random-walk-with-restart. It powers **Related Notes** and multi-hop **query expansion** (seeding the walk on the top semantic hits), surfacing relevant notes that pure vector similarity misses. On the author's vault this lifted sparse-bridge recall@10 from ~60% to ~84% versus naive 1-hop / shared-link expansion.
 - **`api_server.py`** serves the plugin: semantic search, find-similar, single-note reindex, and chat (with retrieval-augmented context).
 - **`mcp_server.py`** exposes the same search to MCP clients (e.g. Claude Code) as `vault_search`, `vault_related`, `vault_similar`, `vault_stats`, `textbook_search` (and `lecture_search` when a lecture corpus is configured), plus `broad_search`, which runs several phrasings of one question over all three corpora in one call. The calling model fills in `queries` (phrasings) and `terms` (words a relevant passage would literally contain) on every call; only when `queries` is missing does the server fall back to a Haiku rewrite, if one is configured.
-- **Optional add-ons:** a second long-form **reference corpus** (`textbook_indexer_v3.py`, parent-child chunking, hybrid search, optional reranker) and a **knowledge graph** of `[[wikilinks]]` + entities (`graph_builder.py`).
+- **Optional add-ons:** a second long-form **reference corpus** (`textbook_indexer.py`, parent-child chunking, hybrid search, optional reranker) and a **knowledge graph** of `[[wikilinks]]` + entities (`graph_builder.py`).
 
 ---
 
@@ -202,7 +202,7 @@ Everything is driven by environment variables (see **`env.example`** for the ful
 | `VAULT_SEARCH_PATH_WEIGHTS` | `{}` | Boost/demote folders in ranking. |
 | `VAULT_SEARCH_EXCLUDE_PATTERNS` | *(none)* | Hide derivative notes (drafts, scratch) from search by default. |
 
-**Vault full-text matching (opt-in).** `VAULT_SEARCH_VAULT_RETRIEVAL=hybrid` fuses vector and full-text results (RRF) for `vault_search`, the chat context and the plugin sidebar (`/api/search`). The full-text side reads `text_ng`, a copy of each chunk's text under a 2–3 character n-gram index, so Chinese terms and abbreviations match inside longer runs of text; `vault_indexer_v2.py` builds and maintains it (`VAULT_SEARCH_VAULT_FTS_COLUMN` defaults to `auto` = use it when present). An index built before 3.5.0 lacks it until you run `python server/vault_indexer_v2.py --migrate-ngram` (plus the `--profile`/`--db` you index with; no re-embedding, seconds) — until then hybrid uses plain `text`, and the search log's `fts_note` says so. `VAULT_SEARCH_VAULT_SECTIONS_PER_NOTE=k` quotes up to k sections of each note; `VAULT_SEARCH_CHAT_VAULT_SECTIONS_PER_NOTE=k` does it for the chat context only (unset = follow the former). k=3 roughly doubles the vault part of the chat context; check that your chat model copes with that.
+**Vault full-text matching (opt-in).** `VAULT_SEARCH_VAULT_RETRIEVAL=hybrid` fuses vector and full-text results (RRF) for `vault_search`, the chat context and the plugin sidebar (`/api/search`). The full-text side reads `text_ng`, a copy of each chunk's text under a 2–3 character n-gram index, so Chinese terms and abbreviations match inside longer runs of text; `vault_indexer.py` builds and maintains it (`VAULT_SEARCH_VAULT_FTS_COLUMN` defaults to `auto` = use it when present). An index built before 3.5.0 lacks it until you run `python server/vault_indexer.py --migrate-ngram` (plus the `--profile`/`--db` you index with; no re-embedding, seconds) — until then hybrid uses plain `text`, and the search log's `fts_note` says so. `VAULT_SEARCH_VAULT_SECTIONS_PER_NOTE=k` quotes up to k sections of each note; `VAULT_SEARCH_CHAT_VAULT_SECTIONS_PER_NOTE=k` does it for the chat context only (unset = follow the former). k=3 roughly doubles the vault part of the chat context; check that your chat model copes with that.
 
 ### Reading the scores: `similarity`, `rerank_score`, `retrieved_by`
 
@@ -255,21 +255,21 @@ A corpus of long-form reference docs (converted PDFs, manuals, guidelines) is in
 
 ```bash
 cd server
-python textbook_indexer_v3.py --corpus /path/to/corpus --db ~/.vault-search/textbook_db
-python textbook_indexer_v3.py --corpus /path/to/corpus --db ~/.vault-search/textbook_db --audit
+python textbook_indexer.py --corpus /path/to/corpus --db ~/.vault-search/textbook_db
+python textbook_indexer.py --corpus /path/to/corpus --db ~/.vault-search/textbook_db --audit
 ```
 
 followed by `VAULT_SEARCH_TEXTBOOK_DB_PATH=~/.vault-search/textbook_db` in `.env`.
 
-`textbook_indexer_v3.py` writes its own database (it refuses one the server uses for anything else, such as the vault's), records the corpus root, page provenance and table units per chunk, skips reference lists, and builds the full-text index hybrid search needs. Re-runs only re-embed changed files; `--book <folder>` re-embeds one book, `--audit` checks every chapter made it in. The older `textbook_indexer.py` (no FTS, writes into the vault DB) still works but is not where new behaviour lands.
+`textbook_indexer.py` writes its own database (it refuses one the server uses for anything else, such as the vault's), records the corpus root, page provenance and table units per chunk, skips reference lists, and builds the full-text index hybrid search needs. Re-runs only re-embed changed files; `--book <folder>` re-embeds one book, `--audit` checks every chapter made it in. The older v2 indexer, now `textbook_indexer_legacy.py` (no FTS, writes into the vault DB), still works but is deprecated and gets no new behaviour.
 
 Adds a `textbook_search` tool (MCP + HTTP). Its output says which corpus root the `file` paths are relative to, and its description carries a source-precedence rule for passages that disagree: a newer edition of the same work wins, a guideline not older than a textbook edition outranks it, a single study never overrides a guideline or textbook consensus — name the disagreement and cite both. After reranking, guidelines and recent sources get a small prior (`VAULT_SEARCH_RERANK_GUIDELINE_PRIOR`, `VAULT_SEARCH_RERANK_YEAR_PRIOR`; 0 turns either off). Optionally rank trusted sources higher with a boost file — see `examples/source_boost.example.json` and `VAULT_SEARCH_SOURCE_BOOST`.
 
 **Book table.** A `books.json` (`VAULT_SEARCH_BOOKS_META`, see `examples/books.example.json`) is joined onto textbook results at query time: sources marked `superseded` or `derivative` are hidden unless you pass `include_superseded`, `corpus_type` restricts a search to e.g. guidelines, and tier/year break similarity ties. No reindex needed.
 
-**Hybrid search and reranking.** `textbook_search` fuses vector and full-text results (RRF) by default (`VAULT_SEARCH_TEXTBOOK_RETRIEVAL=hybrid`; needs the full-text index `textbook_indexer_v3.py` builds, otherwise it falls back to vector). With a CUDA GPU you can add a cross-encoder reranker: set `VAULT_SEARCH_RERANK_PYTHON` to a Python that has CUDA `torch` + `transformers`, and each search takes a pool of 50, rescores it with `BAAI/bge-reranker-v2-m3` and keeps the top n. The model runs in a separate process (`server/reranker_service.py`) that starts on the first query (a few seconds), exits after 10 idle minutes, and exits at once when another job claims the GPU lease — searches meanwhile are simply not reranked. On the author's 435-question textbook eval this added about +0.08 MRR at ~0.5 s per query (RTX 3070 Ti); `similarity` stays the cosine, the cross-encoder score is returned as `rerank_score`.
+**Hybrid search and reranking.** `textbook_search` fuses vector and full-text results (RRF) by default (`VAULT_SEARCH_TEXTBOOK_RETRIEVAL=hybrid`; needs the full-text index `textbook_indexer.py` builds, otherwise it falls back to vector). With a CUDA GPU you can add a cross-encoder reranker: set `VAULT_SEARCH_RERANK_PYTHON` to a Python that has CUDA `torch` + `transformers`, and each search takes a pool of 50, rescores it with `BAAI/bge-reranker-v2-m3` and keeps the top n. The model runs in a separate process (`server/reranker_service.py`) that starts on the first query (a few seconds), exits after 10 idle minutes, and exits at once when another job claims the GPU lease — searches meanwhile are simply not reranked. On the author's 435-question textbook eval this added about +0.08 MRR at ~0.5 s per query (RTX 3070 Ti); `similarity` stays the cosine, the cross-encoder score is returned as `rerank_score`.
 
-**Lecture corpus.** A `lecture` corpus ([format](docs/corpus-format.md#4-kind-lecture)) goes into its own database: `corpus.py add` runs `textbook_indexer_v3.py --corpus /path/to/lecture-corpus --db ~/.vault-search/lecture_db_v3` (`--corpus` is the folder whose subfolders are the courses) and tells you to point `VAULT_SEARCH_LECTURE_DB_PATH` at it. Then a `lecture_search` tool appears, ranked separately from `textbook_search`. Each course folder's `_meta.md` is left out of the results, and every hit carries the `date`, `speaker` and `course_title` parsed from its entry's `Source:` line (`Source: 2025-02-15 Speaker《Course title》· …`); a field that cannot be read is empty, never guessed.
+**Lecture corpus.** A `lecture` corpus ([format](docs/corpus-format.md#4-kind-lecture)) goes into its own database: `corpus.py add` runs `textbook_indexer.py --corpus /path/to/lecture-corpus --db ~/.vault-search/lecture_db_v3` (`--corpus` is the folder whose subfolders are the courses) and tells you to point `VAULT_SEARCH_LECTURE_DB_PATH` at it. Then a `lecture_search` tool appears, ranked separately from `textbook_search`. Each course folder's `_meta.md` is left out of the results, and every hit carries the `date`, `speaker` and `course_title` parsed from its entry's `Source:` line (`Source: 2025-02-15 Speaker《Course title》· …`); a field that cannot be read is empty, never guessed.
 </details>
 
 <details>
@@ -279,8 +279,8 @@ Step 0's `indexer.py` embeds whole notes. The parent-child index matches a small
 
 ```bash
 cd server
-python vault_indexer_v2.py --profile v3 --db ~/.vault-search/lance_db_v3                 # build
-python vault_indexer_v2.py --profile v3 --db ~/.vault-search/lance_db_v3 --incremental   # later: changed notes only
+python vault_indexer.py --profile v3 --db ~/.vault-search/lance_db_v3                 # build
+python vault_indexer.py --profile v3 --db ~/.vault-search/lance_db_v3 --incremental   # later: changed notes only
 ```
 
 To switch the server to it:
@@ -359,11 +359,12 @@ Want a cloud embedder instead of Ollama? The embedding call is isolated in `inde
 ```
 server/      indexer · scoring · ppr · api_server · mcp_server   (core three-piece set)
              mcp_thin.py                                    (low-memory MCP client)
-             vault_indexer_v2 · vault_v3                    (parent-child vault index, v3 profile)
+             vault_indexer · vault_profile                  (parent-child vault index, v3 profile)
+             parent_child                                   (parent-child chunking shared by the vault index and search)
              corpus.py                                      (check / add a corpus folder)
-             textbook_indexer_v3 · chunker_v3 · provenance · table_units   (corpus indexer)
+             textbook_indexer · textbook_chunker · provenance · table_units   (corpus indexer)
              books_meta · lecture_meta · scope · reranker · reranker_service  (search-side helpers)
-             textbook_indexer.py                            (older corpus indexer, kept for v2 DBs)
+             textbook_indexer_legacy.py                     (deprecated v2 corpus indexer, kept for v2 DBs)
              graph_builder                                  (optional knowledge graph)
              config.py                                      (all settings, env-driven)
              tests/                                         (pytest; no index, Ollama or GPU needed)

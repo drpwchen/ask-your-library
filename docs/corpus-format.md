@@ -12,7 +12,7 @@ python server/corpus.py add   <root>      # check → index → audit → print 
 ```
 
 This page is the only specification of the format. It describes what the v3 indexer
-(`server/textbook_indexer_v3.py`, `chunker_v3.py`, `provenance.py`, `books_meta.py`,
+(`server/textbook_indexer.py`, `textbook_chunker.py`, `provenance.py`, `books_meta.py`,
 `lecture_meta.py`) actually reads; nothing here is decorative. Producers do not call the
 indexer themselves.
 
@@ -258,7 +258,7 @@ Warnings: `no_marker`, `root_md`, `guideline_loose_md`, `empty_source`, `no_page
    the server uses for something else (the indexer's own guard), a database inside the
    corpus, or a v3 database **built from another corpus root** (a run removes rows of files
    outside its root, so two roots can never share one database);
-3. runs `textbook_indexer_v3.py --corpus <root> --db <db> --books-meta <the server's books.json>`
+3. runs `textbook_indexer.py --corpus <root> --db <db> --books-meta <the server's books.json>`
    — later runs re-embed only files whose content changed and drop rows of removed files;
 4. runs the same command with `--audit` (every chapter with text has rows; exit 1 if not);
 5. prints the `.env` line, e.g. `VAULT_SEARCH_TEXTBOOK_DB_PATH=/home/you/.vault-search/textbook_db`.
