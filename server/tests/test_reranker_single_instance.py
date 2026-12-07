@@ -35,12 +35,13 @@ class Fake:
     name = "fake"
 
     def __init__(self, model):
-        with open(os.environ["FAKE_LOADS"], "a") as f:
-            f.write("load\\n")
+        # One file per process: appends from several processes to one file
+        # overwrite each other on Windows and would hide a second load.
+        open(os.path.join(os.environ["FAKE_MARKS"], f"load-{{os.getpid()}}"), "w").close()
         time.sleep(float(os.environ.get("FAKE_LOAD_S", "0")))
 
     def score(self, query, docs, max_length=512):
-        open(os.environ["FAKE_LOADS"] + ".scoring", "w").close()
+        open(os.path.join(os.environ["FAKE_MARKS"], "scoring"), "w").close()
         time.sleep(float(os.environ.get("FAKE_SCORE_S", "0")))
         return [1.0] * len(docs)
 
@@ -98,7 +99,8 @@ class Services:
         self.port = _free_port()
         self.lease = tmp_path / "lease"
         self.lease.mkdir()
-        self.loads_file = tmp_path / "loads"
+        self.marks = tmp_path / "marks"
+        self.marks.mkdir()
         self.script = tmp_path / "fake_service.py"
         self.script.write_text(FAKE_SERVICE, encoding="utf-8")
         self.procs: list[subprocess.Popen] = []
@@ -110,7 +112,7 @@ class Services:
         return p
 
     def loads(self) -> int:
-        return len(self.loads_file.read_text().split()) if self.loads_file.exists() else 0
+        return len(list(self.marks.glob("load-*")))
 
     def pause(self):
         (self.lease / "PAUSE").write_text("x")
@@ -138,7 +140,7 @@ def _listening(port: int) -> bool:
 @pytest.fixture
 def services(tmp_path, monkeypatch):
     s = Services(tmp_path)
-    monkeypatch.setenv("FAKE_LOADS", str(s.loads_file))
+    monkeypatch.setenv("FAKE_MARKS", str(s.marks))
     monkeypatch.setattr(RR, "RERANK_PORT", s.port)
     monkeypatch.setattr(RR, "RERANK_START_TIMEOUT", 30.0)
     monkeypatch.setattr(RR, "_last_start_failure", 0.0)
@@ -250,6 +252,23 @@ def test_client_that_loses_the_start_race_waits_for_the_winner(services, monkeyp
     assert RR.ensure_running() == "cold"
     assert [p.poll() for p in spawned] == [4]
     assert services.loads() == 1
+
+
+def test_client_starts_again_if_the_port_came_free_after_a_lost_race(services, monkeypatch):
+    class Lost:
+        def poll(self):
+            return 4
+
+    spawned = []
+
+    def spawn():
+        # The first child found the port taken; by now the holder has gone.
+        spawned.append(Lost() if not spawned else services.start())
+        return spawned[-1]
+
+    monkeypatch.setattr(RR, "_spawn", spawn)
+    assert RR.ensure_running() == "cold"
+    assert len(spawned) == 2 and services.loads() == 1
 
 
 def test_a_slow_health_reply_still_counts(services):
@@ -366,6 +385,29 @@ def test_queued_batch_is_refused_once_the_service_is_stopping(gated):
     assert gate.calls == 1
 
 
+def test_a_claim_only_a_request_saw_still_ends_the_service(tmp_path, monkeypatch):
+    # The claim can be gone again before the watcher next looks. The service has
+    # already refused work by then, so it must exit and free the port.
+    monkeypatch.setattr(SVC, "WATCH_INTERVAL_S", 0.05)
+    server = SVC.QuietServer(("127.0.0.1", 0), None)
+    st = SVC.State(Gate(), 60.0, tmp_path)
+    server.RequestHandlerClass = SVC.make_handler(st)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    try:
+        (tmp_path / "PAUSE").write_text("x")
+        done = []
+        _rerank(f"http://127.0.0.1:{server.server_address[1]}", done)
+        assert done == [503]
+        (tmp_path / "PAUSE").unlink()
+        watcher = threading.Thread(target=SVC.watcher, args=(st, server), daemon=True)
+        watcher.start()
+        watcher.join(5)
+        assert not watcher.is_alive()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def _ready_service(services, monkeypatch):
     proc = services.start()
     _wait(lambda: services.loads() == 1)  # the port is bound before the load
@@ -381,7 +423,7 @@ def test_service_finishes_the_batch_in_flight_before_exiting(services, monkeypat
     done = []
     client = threading.Thread(target=_rerank, args=(base, done))
     client.start()
-    _wait(lambda: Path(str(services.loads_file) + ".scoring").exists())
+    _wait(lambda: (services.marks / "scoring").exists())
     services.pause()
     client.join(20)
     assert done == [200]

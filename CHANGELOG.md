@@ -20,8 +20,10 @@ so it deliberately does not track these tags.
   `/health` answers during a batch (batches still run one at a time), the client starts a
   service only when the port is free and otherwise waits for the one that holds it, and
   the health timeout is 5 s. While backing off after a failed start, a query skips the
-  rerank after at most a 1 s probe. Copies already running keep the old behaviour until they exit,
-  and API/MCP server processes need a restart to pick up the client side.
+  rerank after at most a 1 s probe. A service that refused a request because of a GPU claim
+  now exits even if the claim is gone again before its next check. Copies already running
+  keep the old behaviour until they exit, and API/MCP server processes need a restart to
+  pick up the client side.
 
 ### Changed
 - **`broad_search` tool description: the calling model should always fill `queries` and `terms`.**

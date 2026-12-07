@@ -193,7 +193,9 @@ def watcher(st: State, server: HTTPServer):
     while True:
         time.sleep(WATCH_INTERVAL_S)
         reason = None
-        if gpu_claimed(st.lease_state):
+        # st.stopping: a request saw a claim that may be gone again by now. It
+        # refuses work from then on, so it has to give up the port as well.
+        if st.stopping or gpu_claimed(st.lease_state):
             reason = "gpu claimed by another job"
         elif time.time() - st.last_used > st.idle_s and not st.busy:
             reason = f"idle > {st.idle_s:.0f}s"
