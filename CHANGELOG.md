@@ -10,6 +10,18 @@ so it deliberately does not track these tags.
 
 ## [Unreleased]
 
+### Fixed
+- **Windows: the reranker service could be started many times over, each copy loading the
+  model.** Two causes. The service handled one request at a time, so `/health` went
+  unanswered while it was scoring (or still loading) and the client, after 1.5 s, took it
+  for dead and started another. And on Windows the `SO_REUSEADDR` that Python's
+  `HTTPServer` sets lets that other copy bind the same port instead of failing. Now the
+  port is bound exclusively (`SO_EXCLUSIVEADDRUSE`), requests are handled on threads so
+  `/health` answers during a batch (batches still run one at a time), the client starts a
+  service only when the port is free and otherwise waits for the one that holds it, and
+  the health timeout is 5 s. Copies already running keep the old behaviour until they exit,
+  and API/MCP server processes need a restart to pick up the client side.
+
 ### Changed
 - **`broad_search` tool description: the calling model should always fill `queries` and `terms`.**
   The description (and the `queries` / `terms` parameter text) now tells the caller to

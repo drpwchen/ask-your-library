@@ -5,6 +5,9 @@ wants a rerank starts the service in its own CUDA Python and waits for the
 model to load; the service exits by itself when idle or when another job claims
 the GPU lease, and the next call starts it again.
 
+A service that does not answer is not necessarily gone (it may be loading, or on
+a very busy machine), so a new one is started only when the port is free.
+
 Every failure is soft. `score()` raises RerankUnavailable with a short reason
 and the caller returns the un-reranked list — a missing reranker must never
 fail a search.
@@ -24,12 +27,15 @@ from config import (
     GPU_LEASE_STATE_DIR, RERANK_IDLE_S, RERANK_MODEL, RERANK_PORT, RERANK_PYTHON,
     RERANK_START_TIMEOUT, DATA_DIR,
 )
+from reranker_service import EXIT_PORT_TAKEN, port_free
 
 SERVICE = Path(__file__).resolve().parent / "reranker_service.py"
 LOG_PATH = DATA_DIR / "reranker_service.log"
 _start_lock = threading.Lock()
 _last_start_failure = 0.0
 START_RETRY_S = 60.0  # after a failed start, don't retry on every query
+HEALTH_TIMEOUT_S = 5.0
+MAX_SPAWNS = 3  # per call; only used again when the port came free in between
 
 
 class RerankUnavailable(RuntimeError):
@@ -58,9 +64,9 @@ def _url(path: str) -> str:
     return f"http://127.0.0.1:{RERANK_PORT}{path}"
 
 
-def _healthy(timeout: float = 1.5) -> bool:
+def _healthy() -> bool:
     try:
-        with urllib.request.urlopen(_url("/health"), timeout=timeout) as r:
+        with urllib.request.urlopen(_url("/health"), timeout=HEALTH_TIMEOUT_S) as r:
             return bool(json.loads(r.read().decode("utf-8")).get("ok"))
     except (OSError, ValueError, urllib.error.URLError):
         return False
@@ -98,21 +104,26 @@ def ensure_running() -> str:
             return "warm"
         if time.time() - _last_start_failure < START_RETRY_S:
             raise RerankUnavailable("service failed to start recently")
-        proc = _spawn()
+        proc, spawns = None, 0
         deadline = time.time() + RERANK_START_TIMEOUT
         while time.time() < deadline:
-            if _healthy(timeout=2.0):
-                return "cold"
-            rc = proc.poll()
-            if rc is not None:
-                # 4 = port taken by a copy another thread/process just started.
-                if rc == 4 and _healthy(timeout=5.0):
-                    return "warm"
-                _last_start_failure = time.time()
-                raise RerankUnavailable(f"service exited rc={rc} (see {LOG_PATH.name})")
+            # A taken port means a copy is loading, busy or on its way out:
+            # wait for it to answer or to let go.
+            if proc is None and spawns < MAX_SPAWNS and port_free(RERANK_PORT):
+                proc, spawns = _spawn(), spawns + 1
+            if _healthy():
+                return "cold" if spawns else "warm"
+            if proc is not None:
+                rc = proc.poll()
+                if rc is not None:
+                    if rc != EXIT_PORT_TAKEN:
+                        _last_start_failure = time.time()
+                        raise RerankUnavailable(f"service exited rc={rc} (see {LOG_PATH.name})")
+                    proc = None  # lost the race to another process's copy
             time.sleep(0.5)
         _last_start_failure = time.time()
-        raise RerankUnavailable(f"service not ready after {RERANK_START_TIMEOUT:.0f}s")
+        why = "" if spawns else f" (port {RERANK_PORT} is held but does not answer)"
+        raise RerankUnavailable(f"service not ready after {RERANK_START_TIMEOUT:.0f}s{why}")
 
 
 def score(query: str, docs: list[str], max_length: int = 512,

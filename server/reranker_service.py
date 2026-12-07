@@ -9,6 +9,8 @@ api_server starts it on demand (server/reranker.py) and never imports torch.
 
 Lifecycle, by design:
   * Started lazily by the first textbook query that wants a rerank.
+  * One instance per port: the port is bound exclusively, before the model is
+    loaded, so any further copy exits at once (code 4).
   * Exits by itself after RERANK_IDLE_S without a request. Exiting (rather than
     freeing the model) is the only way to give back the CUDA context too.
   * Exits as soon as another job wants the GPU: the machine-wide GPU lease
@@ -23,6 +25,9 @@ Endpoints (127.0.0.1 only):
                  -> {"scores": [float], "ms": float}
                  503 when the GPU has been claimed (the service is exiting).
 
+Requests are handled on threads, so /health answers while a batch is running;
+batches themselves still run one at a time.
+
     <cuda-python> reranker_service.py --port 3791 --idle 600 \
         [--model BAAI/bge-reranker-v2-m3] [--lease-state ~/.claude/state/gpu-lease]
 """
@@ -30,14 +35,41 @@ Endpoints (127.0.0.1 only):
 import argparse
 import json
 import os
+import socket
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
 WATCH_INTERVAL_S = 2.0
 MAX_DOCS = 200
+EXIT_PORT_TAKEN = 4
+SOCKET_TIMEOUT_S = 30.0  # a stalled connection must not hold up the exit
+
+
+def claim_option(sock: socket.socket) -> None:
+    """Set what makes a later bind() fail while someone else is on the port.
+
+    On Windows SO_REUSEADDR means the opposite of what it means elsewhere: it
+    lets a second socket bind a port that is already listening.
+    SO_EXCLUSIVEADDRUSE refuses that, in both directions.
+    """
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:  # POSIX: only skips TIME_WAIT, a live listener still blocks the bind
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+
+def port_free(port: int) -> bool:
+    """Could a new service bind this port right now?"""
+    with socket.socket() as s:
+        claim_option(s)
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
 
 
 def gpu_claimed(state_dir: Path | None) -> bool:
@@ -88,6 +120,8 @@ class State:
 
 def make_handler(st: State):
     class Handler(BaseHTTPRequestHandler):
+        timeout = SOCKET_TIMEOUT_S
+
         def log_message(self, fmt, *args):  # keep the console quiet
             pass
 
@@ -120,6 +154,8 @@ def make_handler(st: State):
                 st.stopping = True
                 return self._json(503, {"error": "gpu claimed by another job"})
             with st.lock:
+                if st.stopping:  # claimed or idle-out while this one was queued
+                    return self._json(503, {"error": "service is exiting"})
                 st.busy += 1
                 try:
                     t = time.perf_counter()
@@ -135,9 +171,16 @@ def make_handler(st: State):
     return Handler
 
 
-class QuietServer(HTTPServer):
+class QuietServer(ThreadingHTTPServer):
     """Health probes that gave up while the model was loading are still in the
     accept backlog; answering them raises ConnectionAborted. Not an error."""
+
+    allow_reuse_address = False  # server_bind sets the per-OS option instead
+    daemon_threads = False       # server_close() waits for replies in flight
+
+    def server_bind(self):
+        claim_option(self.socket)
+        super().server_bind()
 
     def handle_error(self, request, client_address):
         if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
@@ -180,7 +223,7 @@ def main():
         server = QuietServer(("127.0.0.1", a.port), None)
     except OSError as e:
         print(f"[reranker] port {a.port} busy ({e}) — another instance is up", flush=True)
-        sys.exit(4)
+        sys.exit(EXIT_PORT_TAKEN)
     t = time.time()
     scorer = Scorer(a.model)
     st = State(scorer, a.idle, lease_state)
