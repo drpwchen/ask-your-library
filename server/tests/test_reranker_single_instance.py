@@ -15,6 +15,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,21 @@ class Fake:
         time.sleep(float(os.environ.get("FAKE_SCORE_S", "0")))
         return [1.0] * len(docs)
 
+make_handler = SVC.make_handler
+
+def slow_reply_handler(st):
+    handler = make_handler(st)
+    send = handler._json
+
+    def _json(self, code, obj):
+        if "scores" in obj:
+            time.sleep(float(os.environ.get("FAKE_REPLY_S", "0")))
+        send(self, code, obj)
+
+    handler._json = _json
+    return handler
+
+SVC.make_handler = slow_reply_handler
 SVC.Scorer = Fake
 SVC.main()
 """
@@ -218,6 +234,65 @@ def test_client_gives_up_on_a_port_that_never_answers(services, monkeypatch):
         other.close()
 
 
+def test_client_that_loses_the_start_race_waits_for_the_winner(services, monkeypatch):
+    monkeypatch.setenv("FAKE_LOAD_S", "6")
+    monkeypatch.setattr(RR, "HEALTH_TIMEOUT_S", 0.5)
+    spawned = []
+
+    def spawn():
+        # Another process gets the port between our check and our child's bind.
+        services.start()
+        _wait(lambda: services.loads() == 1)
+        spawned.append(services.start())
+        return spawned[-1]
+
+    monkeypatch.setattr(RR, "_spawn", spawn)
+    assert RR.ensure_running() == "cold"
+    assert [p.poll() for p in spawned] == [4]
+    assert services.loads() == 1
+
+
+def test_a_slow_health_reply_still_counts(services):
+    # A busy machine can take seconds to answer; the old 1.5 s limit gave up.
+    class SlowHealth(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            time.sleep(3)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+
+    server = ThreadingHTTPServer(("127.0.0.1", services.port), SlowHealth)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    try:
+        assert RR.ensure_running() == "warm"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_queries_during_the_backoff_are_skipped_quickly(services, monkeypatch):
+    monkeypatch.setattr(RR, "_spawn", lambda: pytest.fail("must not start during the backoff"))
+    monkeypatch.setattr(RR, "_last_start_failure", time.time())
+
+    def skip_time():
+        t = time.time()
+        with pytest.raises(RR.RerankUnavailable, match="recently"):
+            RR.ensure_running()
+        return time.time() - t
+
+    assert skip_time() < 0.5  # free port: nothing to probe
+    silent = socket.socket()
+    silent.bind(("127.0.0.1", services.port))
+    silent.listen(5)
+    try:
+        assert skip_time() < RR.HEALTH_TIMEOUT_S / 2  # held and silent: short probe only
+    finally:
+        silent.close()
+
+
 # --- inside one service -------------------------------------------------------
 
 class Gate:
@@ -291,12 +366,18 @@ def test_queued_batch_is_refused_once_the_service_is_stopping(gated):
     assert gate.calls == 1
 
 
-def test_service_finishes_the_batch_in_flight_before_exiting(services, monkeypatch):
-    monkeypatch.setenv("FAKE_SCORE_S", "5")
+def _ready_service(services, monkeypatch):
     proc = services.start()
-    base = f"http://127.0.0.1:{services.port}"
+    _wait(lambda: services.loads() == 1)  # the port is bound before the load
     monkeypatch.setattr(RR, "_spawn", lambda: pytest.fail("service already started"))
     assert RR.ensure_running() == "warm"
+    return proc, f"http://127.0.0.1:{services.port}"
+
+
+def test_service_finishes_the_batch_in_flight_before_exiting(services, monkeypatch):
+    monkeypatch.setenv("FAKE_SCORE_S", "5")
+    monkeypatch.setenv("FAKE_REPLY_S", "3")  # the reply too, not only the batch
+    proc, base = _ready_service(services, monkeypatch)
     done = []
     client = threading.Thread(target=_rerank, args=(base, done))
     client.start()
@@ -305,3 +386,14 @@ def test_service_finishes_the_batch_in_flight_before_exiting(services, monkeypat
     client.join(20)
     assert done == [200]
     assert proc.wait(timeout=15) == 0
+
+
+def test_a_stalled_connection_does_not_hold_up_the_exit(services, monkeypatch):
+    proc, _ = _ready_service(services, monkeypatch)
+    stalled = socket.create_connection(("127.0.0.1", services.port))  # sends nothing
+    try:
+        time.sleep(0.5)  # accepted: a handler thread is now reading from it
+        services.pause()
+        assert proc.wait(timeout=10) == 0
+    finally:
+        stalled.close()

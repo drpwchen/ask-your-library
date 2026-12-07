@@ -35,6 +35,7 @@ _start_lock = threading.Lock()
 _last_start_failure = 0.0
 START_RETRY_S = 60.0  # after a failed start, don't retry on every query
 HEALTH_TIMEOUT_S = 5.0
+BACKOFF_PROBE_S = 1.0  # while backing off, a query must not wait on a silent port
 MAX_SPAWNS = 3  # per call; only used again when the port came free in between
 
 
@@ -64,9 +65,9 @@ def _url(path: str) -> str:
     return f"http://127.0.0.1:{RERANK_PORT}{path}"
 
 
-def _healthy() -> bool:
+def _healthy(timeout: float | None = None) -> bool:
     try:
-        with urllib.request.urlopen(_url("/health"), timeout=HEALTH_TIMEOUT_S) as r:
+        with urllib.request.urlopen(_url("/health"), timeout=timeout or HEALTH_TIMEOUT_S) as r:
             return bool(json.loads(r.read().decode("utf-8")).get("ok"))
     except (OSError, ValueError, urllib.error.URLError):
         return False
@@ -97,12 +98,14 @@ def _spawn() -> subprocess.Popen:
 def ensure_running() -> str:
     """Make sure the service answers. Returns "warm" or "cold" (just started)."""
     global _last_start_failure
-    if _healthy():
+    backing_off = time.time() - _last_start_failure < START_RETRY_S
+    # No probe on a free port: nothing listens, and Windows takes 2 s to say so.
+    if not port_free(RERANK_PORT) and _healthy(BACKOFF_PROBE_S if backing_off else None):
         return "warm"
+    if backing_off:
+        raise RerankUnavailable("service failed to start recently")
     with _start_lock:
-        if _healthy():
-            return "warm"
-        if time.time() - _last_start_failure < START_RETRY_S:
+        if time.time() - _last_start_failure < START_RETRY_S:  # another thread just gave up
             raise RerankUnavailable("service failed to start recently")
         proc, spawns = None, 0
         deadline = time.time() + RERANK_START_TIMEOUT

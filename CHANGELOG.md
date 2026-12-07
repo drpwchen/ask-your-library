@@ -19,7 +19,8 @@ so it deliberately does not track these tags.
   port is bound exclusively (`SO_EXCLUSIVEADDRUSE`), requests are handled on threads so
   `/health` answers during a batch (batches still run one at a time), the client starts a
   service only when the port is free and otherwise waits for the one that holds it, and
-  the health timeout is 5 s. Copies already running keep the old behaviour until they exit,
+  the health timeout is 5 s. While backing off after a failed start, a query skips the
+  rerank after at most a 1 s probe. Copies already running keep the old behaviour until they exit,
   and API/MCP server processes need a restart to pick up the client side.
 
 ### Changed

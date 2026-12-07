@@ -45,7 +45,6 @@ from pathlib import Path
 WATCH_INTERVAL_S = 2.0
 MAX_DOCS = 200
 EXIT_PORT_TAKEN = 4
-SOCKET_TIMEOUT_S = 30.0  # a stalled connection must not hold up the exit
 
 
 def claim_option(sock: socket.socket) -> None:
@@ -120,8 +119,6 @@ class State:
 
 def make_handler(st: State):
     class Handler(BaseHTTPRequestHandler):
-        timeout = SOCKET_TIMEOUT_S
-
         def log_message(self, fmt, *args):  # keep the console quiet
             pass
 
@@ -166,7 +163,9 @@ def make_handler(st: State):
                 finally:
                     st.busy -= 1
                     st.last_used = time.time()
-            self._json(200, {"scores": scores, "ms": round(ms, 1)})
+                # Still under the lock: the watcher takes it before exiting, so
+                # the process cannot end while this reply is unsent.
+                self._json(200, {"scores": scores, "ms": round(ms, 1)})
 
     return Handler
 
@@ -176,7 +175,9 @@ class QuietServer(ThreadingHTTPServer):
     accept backlog; answering them raises ConnectionAborted. Not an error."""
 
     allow_reuse_address = False  # server_bind sets the per-OS option instead
-    daemon_threads = False       # server_close() waits for replies in flight
+    # The exit must not wait for a stalled connection: the port is already
+    # released by then, and a successor would load next to the old model.
+    daemon_threads = True
 
     def server_bind(self):
         claim_option(self.socket)
