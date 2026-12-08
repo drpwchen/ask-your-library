@@ -26,6 +26,13 @@ so it deliberately does not track these tags.
   pick up the client side.
 
 ### Changed
+- **`broad_search` tool description and README: when to call it.** One more sentence in the
+  description: a small calling model (Haiku-class) should call `broad_search` before reading files,
+  even for a single fact; a larger model that can read the corpus files may grep them for a single
+  fact; a "list everything" question should still start with `broad_search`. README and README.zh-TW
+  add the measurements behind it (65 single-fact and 18 list-everything questions on one library,
+  Haiku, Sonnet and Opus with and without the server) and what was not measured. Wording only;
+  search behaviour is unchanged.
 - **`broad_search` tool description: the calling model should always fill `queries` and `terms`.**
   The description (and the `queries` / `terms` parameter text) now tells the caller to
   always fill queries and terms itself on every call: several phrasings of the question, and the

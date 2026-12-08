@@ -416,6 +416,10 @@ if mcp_server is not None:
         assert "Fill in on every call" in props["queries"]["description"]
         assert "Fill in on every call" in props["terms"]["description"]
 
+    def test_tool_description_says_when_to_call_it():
+        d = next(t for t in mcp_server.TOOLS if t["name"] == "broad_search")["description"]
+        assert "When to call it" in d and "Haiku-class" in d and "list everything" in d
+
     def test_one_call_searches_every_corpus_with_every_phrasing():
         with _patched() as calls:
             text = mcp_server.handle_tool_call("broad_search", {

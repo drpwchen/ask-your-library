@@ -843,7 +843,11 @@ BROAD_TOOL = {
         "the phrasings (and terms) itself with a Haiku rewrite, if a rewrite command is configured. A chapter or vault section is listed once, with an `also in "
         "this file` line; excerpts are short and start at the match, open the file for the full text. When the "
         "server grades lists (a `graded:` note at the end), passages a grader judged unrelated or only passing "
-        "mentions are already removed: the list is meant to be read as is."),
+        "mentions are already removed: the list is meant to be read as is. When to call it (measured on one "
+        "library): a small calling model (Haiku-class) should call it before reading files, even for a single "
+        "fact; a larger model that can read the corpus files directly may grep them for a single fact instead "
+        "(as accurate in that test), but should still start a 'list everything' question here: about the same breadth "
+        "as repeated grepping, at a fraction of the cost and context."),
     "inputSchema": {
         "type": "object",
         "properties": {
