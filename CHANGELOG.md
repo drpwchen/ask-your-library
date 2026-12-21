@@ -20,9 +20,10 @@ so it deliberately does not track these tags.
   would write is still reported as missing. No re-indexing needed.
 - **The audit names files dropped as references that also hold other text.** A wrong split
   or a manifest `kind: references` on a text chapter keeps that text out of search. Such
-  files (3,000 characters or more outside the bibliography) are listed as `OTHER-TEXT` and
-  under `references_with_text` in `--report`. The exit code does not change, since running
-  the indexer again would drop them again.
+  files are listed, when a citation-density estimate finds 3,000 characters or more that do
+  not read like a bibliography (text with many inline citations can be missed), as
+  `OTHER-TEXT` and under `references_with_text` in `--report`. The exit code does not
+  change, since running the indexer again would drop them again.
 - **Windows: the reranker service could be started many times over, each copy loading the
   model.** Two causes. The service handled one request at a time, so `/health` went
   unanswered while it was scoring (or still loading) and the client, after 1.5 s, took it
