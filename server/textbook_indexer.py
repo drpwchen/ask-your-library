@@ -706,6 +706,11 @@ def dry_run(items, settings, args) -> int:
 _PROVENANCE_LINE_RE = re.compile(r"^Source:[ \t]*`[^`\n]*`[ \t\r]*$", re.M)
 
 
+# A file dropped as references that holds at least this much other text is named
+# by the audit: the split or its manifest ``kind`` put chapter text out of search.
+_OTHER_TEXT_MIN_CHARS = 3000
+
+
 def no_rows_reason(it: dict, content: str, settings: C.Settings) -> str:
     """Why a file with text has no rows. ``references`` / ``empty``: the indexer
     writes nothing for it, so there is nothing to retry. ``''``: it is missing."""
@@ -735,7 +740,7 @@ def audit(args) -> int:
     df = db.open_table(chunks_name).search().select(["file"]).limit(10 ** 9).to_pandas()
     counts = Counter(df["file"])
     settings = C.Settings(keep_references=args.keep_references)
-    missing, refs_only, ok, empty = [], [], 0, 0
+    missing, refs_only, other_text, ok, empty = [], [], [], 0, 0
     for it in items:
         content = it["path"].read_text(encoding="utf-8", errors="replace")
         if len(re.sub(r"\s+", "", P.PAGE_MARKER_RE.sub("", content))) < 200:
@@ -746,7 +751,11 @@ def audit(args) -> int:
             continue
         reason = no_rows_reason(it, content, settings)
         if reason == "references":
-            refs_only.append(it["rel"])
+            chars = P.non_citation_chars(P.PAGE_MARKER_RE.sub("", content))
+            if chars >= _OTHER_TEXT_MIN_CHARS:
+                other_text.append({"file": it["rel"], "chars": chars})
+            else:
+                refs_only.append(it["rel"])
         elif reason == "empty":
             empty += 1
         else:
@@ -755,15 +764,24 @@ def audit(args) -> int:
     stray = sorted(f for f in counts if f not in selected
                    and (not args.book or f.split("/")[0] == args.book or f"/{args.book}/" in f))
     print(f"[audit] chapters with rows: {ok}; missing: {len(missing)}; "
-          f"references-only skipped: {len(refs_only)}; near-empty skipped: {empty}; "
-          f"indexed but not selected: {len(stray)}")
+          f"references-only skipped: {len(refs_only)}; "
+          f"dropped as references with other text: {len(other_text)}; "
+          f"near-empty skipped: {empty}; indexed but not selected: {len(stray)}")
     for f in missing[:200]:
         print(f"  MISSING {f}")
     for f in stray[:200]:
         print(f"  STRAY   {f}")
+    if other_text:
+        # Not an exit-code failure: a re-run drops the same files again.
+        other_text.sort(key=lambda d: -d["chars"])
+        print(f"[audit] warning: {len(other_text)} files dropped as references also hold other text, "
+              f"which search cannot find. Fix the split or the manifest `kind`:")
+        for d in other_text[:200]:
+            print(f"  OTHER-TEXT {d['file']} ({d['chars']} characters)")
     if args.report:
         save_json(Path(args.report), {"ok": ok, "missing": missing, "references_only": refs_only,
-                                      "stray": stray, "empty": empty})
+                                      "references_with_text": other_text, "stray": stray,
+                                      "empty": empty})
     return 1 if (missing or stray) else 0
 
 
