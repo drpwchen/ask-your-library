@@ -701,9 +701,27 @@ def dry_run(items, settings, args) -> int:
     return 0
 
 
+# The converter's provenance line. A file that holds only a title and this line
+# can pass the 200-character rule on the path length alone.
+_PROVENANCE_LINE_RE = re.compile(r"^Source:[ \t]*`[^`\n]*`[ \t\r]*$", re.M)
+
+
+def no_rows_reason(it: dict, content: str, settings: C.Settings) -> str:
+    """Why a file with text has no rows. ``references`` / ``empty``: the indexer
+    writes nothing for it, so there is nothing to retry. ``''``: it is missing."""
+    ctx, _ = make_context(it, content)
+    _, kids, stats = C.chunk_file(content, ctx, settings)
+    if kids:
+        return ""
+    if stats.reference_parents_dropped or stats.reference_children_dropped:
+        return "references"
+    body = _PROVENANCE_LINE_RE.sub("", P.PAGE_MARKER_RE.sub("", content))
+    return "empty" if len(re.sub(r"\s+", "", body)) < 200 else ""
+
+
 def audit(args) -> int:
-    """Per-chapter coverage: every selected file with indexable text must have
-    rows; every indexed file must still be selected."""
+    """Per-chapter coverage: every selected file the indexer would write rows
+    for must have them; every indexed file must still be selected."""
     import lancedb
     corpus = _resolved(args.corpus)
     meta_table = books_meta.load(Path(args.books_meta).expanduser()) if args.books_meta else {}
@@ -716,27 +734,36 @@ def audit(args) -> int:
         return 1
     df = db.open_table(chunks_name).search().select(["file"]).limit(10 ** 9).to_pandas()
     counts = Counter(df["file"])
-    missing, ok, empty = [], 0, 0
+    settings = C.Settings(keep_references=args.keep_references)
+    missing, refs_only, ok, empty = [], [], 0, 0
     for it in items:
-        body = P.PAGE_MARKER_RE.sub("", it["path"].read_text(encoding="utf-8", errors="replace"))
-        if len(re.sub(r"\s+", "", body)) < 200:
+        content = it["path"].read_text(encoding="utf-8", errors="replace")
+        if len(re.sub(r"\s+", "", P.PAGE_MARKER_RE.sub("", content))) < 200:
             empty += 1
             continue
-        if counts.get(it["rel"], 0) == 0:
-            missing.append(it["rel"])
-        else:
+        if counts.get(it["rel"], 0):
             ok += 1
+            continue
+        reason = no_rows_reason(it, content, settings)
+        if reason == "references":
+            refs_only.append(it["rel"])
+        elif reason == "empty":
+            empty += 1
+        else:
+            missing.append(it["rel"])
     selected = {it["rel"] for it in items}
     stray = sorted(f for f in counts if f not in selected
                    and (not args.book or f.split("/")[0] == args.book or f"/{args.book}/" in f))
     print(f"[audit] chapters with rows: {ok}; missing: {len(missing)}; "
-          f"near-empty skipped: {empty}; indexed but not selected: {len(stray)}")
+          f"references-only skipped: {len(refs_only)}; near-empty skipped: {empty}; "
+          f"indexed but not selected: {len(stray)}")
     for f in missing[:200]:
         print(f"  MISSING {f}")
     for f in stray[:200]:
         print(f"  STRAY   {f}")
     if args.report:
-        save_json(Path(args.report), {"ok": ok, "missing": missing, "stray": stray, "empty": empty})
+        save_json(Path(args.report), {"ok": ok, "missing": missing, "references_only": refs_only,
+                                      "stray": stray, "empty": empty})
     return 1 if (missing or stray) else 0
 
 
