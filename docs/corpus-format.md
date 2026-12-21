@@ -260,7 +260,8 @@ Warnings: `no_marker`, `root_md`, `guideline_loose_md`, `empty_source`, `no_page
    outside its root, so two roots can never share one database);
 3. runs `textbook_indexer.py --corpus <root> --db <db> --books-meta <the server's books.json>`
    — later runs re-embed only files whose content changed and drop rows of removed files;
-4. runs the same command with `--audit` (every chapter with text has rows; exit 1 if not);
+4. runs the same command with `--audit` (every chapter with text has rows, reference lists and title-only stubs aside; exit 1 if not.
+   Files dropped as references that also hold other text are listed as `OTHER-TEXT`, without failing);
 5. prints the `.env` line, e.g. `VAULT_SEARCH_TEXTBOOK_DB_PATH=/home/you/.vault-search/textbook_db`.
    If the server already reads that database the new rows are live at once; otherwise put
    the line in the repo's `.env` and restart `api_server.py` (and start a new MCP client

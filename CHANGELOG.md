@@ -11,6 +11,19 @@ so it deliberately does not track these tags.
 ## [Unreleased]
 
 ### Fixed
+- **`textbook_indexer.py --audit` (and so `corpus.py add`) exited 1 on any corpus with
+  reference-list chapters.** The indexer writes no rows for them on purpose, but the audit
+  reported each one as missing, which buried real gaps. A file without rows is now run
+  through the chunker: if the indexer would drop it as references it is counted as
+  `references-only skipped` (listed under `references_only` in `--report`), and a file that
+  is only a title and its `Source:` line counts as near-empty. A file with text the indexer
+  would write is still reported as missing. No re-indexing needed.
+- **The audit names files dropped as references that also hold other text.** A wrong split
+  or a manifest `kind: references` on a text chapter keeps that text out of search. Such
+  files are listed, when a citation-density estimate finds 3,000 characters or more that do
+  not read like a bibliography (text with many inline citations can be missed), as
+  `OTHER-TEXT` and under `references_with_text` in `--report`. The exit code does not
+  change, since running the indexer again would drop them again.
 - **Windows: the reranker service could be started many times over, each copy loading the
   model.** Two causes. The service handled one request at a time, so `/health` went
   unanswered while it was scoring (or still loading) and the client, after 1.5 s, took it

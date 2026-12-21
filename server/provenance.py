@@ -298,6 +298,30 @@ def looks_like_reference_list(text: str, min_lines: int = 6, threshold: float = 
     return citation_density(text) >= threshold
 
 
+# Looser than _CITE_LINE_RE: counted per block, so wrapped entries do not matter, and
+# author and URL shapes still count when a PDF font has dropped every digit.
+_CITE_SIGNAL_RE = re.compile(
+    r"(?<!\d)(?:19|20)\d{2}(?!\d)|\bet al\b|\bdoi\b|\d\s*:\s*\d+\s*[\u2013\u2014-]"
+    r"|\b[A-Z][a-z]+ [A-Z]{1,3}[,.]|\b[A-Z][a-z]+, [A-Z]\.|www\.|https?:")
+
+
+def non_citation_chars(text: str, block: int = 1500) -> int:
+    """Characters in blocks of about ``block`` characters that do not read like a
+    bibliography (under one citation signal per 1000 characters)."""
+    total, cur, size = 0, [], 0
+    lines = (text or "").split("\n")
+    for i, line in enumerate(lines):
+        cur.append(line)
+        size += len(line) + 1
+        if size >= block or i == len(lines) - 1:
+            chunk = "\n".join(cur)
+            # a short tail is too little to judge
+            if len(chunk) >= block // 2 and len(_CITE_SIGNAL_RE.findall(chunk)) * 1000 < len(chunk):
+                total += len(chunk)
+            cur, size = [], 0
+    return total
+
+
 def section_kind_for(manifest: dict | None, filename: str, section_titles: list[str]) -> str:
     """Kind of a parent from its heading path: manifest section kind, else title regex.
 

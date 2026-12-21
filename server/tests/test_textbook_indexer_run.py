@@ -113,6 +113,76 @@ def test_build_resume_book_force_empty_orphan_audit(env):
     assert V.main(base + ["--audit"]) == 1
 
 
+def test_audit_skips_what_the_indexer_drops(env, tmp_path, capsys):
+    """Files the indexer writes no rows for on purpose (reference lists, title-only
+    stubs) are counted apart; a chapter with text and no rows is still missing."""
+    corpus, db, base = env
+    book = corpus / "Book_7e_2020"
+    cites = "\n".join(f"{i}. Smith AB. A title. J Foo. 2019;12:34-56." for i in range(1, 12))
+    # named References, heading inside
+    (book / "ch03_References.md").write_text(f"<!-- page 9 -->\nREFERENCES\n{cites}\n", encoding="utf-8")
+    # marked references in the manifest only
+    (book / "ch04_Notes.md").write_text(f"<!-- page 11 -->\n{cites}\n", encoding="utf-8")
+    manifest = json.loads((book / "_manifest.json").read_text(encoding="utf-8"))
+    manifest["files"].append({"file": "ch04_Notes.md", "kind": "references"})
+    (book / "_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    # an ordinary file name whose only section is headed Further Reading
+    (book / "ch05_End.md").write_text(f"<!-- page 13 -->\n## Further Reading\n{cites}\n", encoding="utf-8")
+    # title + provenance line only; the long path alone passes the 200-character rule
+    stub = "# 043 History and Physical Examination\n\nSource: `C:\\Books\\" + "x" * 220 + ".pdf`\n"
+    (book / "ch00_Front_Matter.md").write_text(stub, encoding="utf-8")
+    assert V.main(base) == 0
+    assert not set(rows(db)["file"]) & {f"Book_7e_2020/{n}" for n in (
+        "ch00_Front_Matter.md", "ch03_References.md", "ch04_Notes.md", "ch05_End.md")}
+
+    report = tmp_path / "audit.json"
+    capsys.readouterr()
+    assert V.main(base + ["--audit", "--report", str(report)]) == 0
+    assert ("missing: 0; references-only skipped: 3; dropped as references with other text: 0; "
+            "near-empty skipped: 1") in capsys.readouterr().out
+    assert json.loads(report.read_text(encoding="utf-8"))["references_only"] == [
+        f"Book_7e_2020/{n}" for n in ("ch03_References.md", "ch04_Notes.md", "ch05_End.md")]
+
+    # never indexed, has body text (with or without its own reference list) → missing
+    words = " ".join(f"w{i}" for i in range(120))
+    (book / "ch06_Body.md").write_text(f"<!-- page 15 -->\n## Intro\n{words}\n## References\n{cites}\n",
+                                       encoding="utf-8")
+    (book / "ch07_References.md").write_text(
+        f"<!-- page 17 -->\n{words}\n\nREFERENCES\n{cites}\n", encoding="utf-8")
+    assert V.main(base + ["--audit", "--report", str(report)]) == 1
+    assert json.loads(report.read_text(encoding="utf-8"))["missing"] == [
+        "Book_7e_2020/ch06_Body.md", "Book_7e_2020/ch07_References.md"]
+
+
+def test_audit_names_dropped_files_that_hold_body_text(env, tmp_path, capsys):
+    """A split can file chapter text under a references file. The indexer drops the
+    whole file, so the audit names it instead of counting it as references only."""
+    corpus, db, base = env
+    book = corpus / "Book_7e_2020"
+    prose = "\n".join(" ".join(f"w{i}" for i in range(n, n + 12)) for n in range(0, 900, 12))
+    # a bibliography wrapped over several lines, with the digits lost by the PDF font
+    wrapped = "\n".join("Abramson, A. S., and A. Feibel. . \u201cThe phantom\nphenomenon: its use and "
+                        "disuse.\u201d\nBulletin of Medicine :." for _ in range(60))
+    (book / "ch03_References.md").write_text(f"<!-- page 9 -->\nREFERENCES\n{wrapped}\n", encoding="utf-8")
+    (book / "ch04_Reading.md").write_text(f"<!-- page 11 -->\n{prose}\n", encoding="utf-8")
+    manifest = json.loads((book / "_manifest.json").read_text(encoding="utf-8"))
+    manifest["files"] += [{"file": f, "kind": "references"}
+                          for f in ("ch03_References.md", "ch04_Reading.md")]
+    (book / "_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert V.main(base) == 0
+
+    report = tmp_path / "audit.json"
+    capsys.readouterr()
+    assert V.main(base + ["--audit", "--report", str(report)]) == 0      # a re-run cannot fix it
+    out = capsys.readouterr().out
+    assert "references-only skipped: 1; dropped as references with other text: 1;" in out
+    assert "OTHER-TEXT Book_7e_2020/ch04_Reading.md" in out
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["references_only"] == ["Book_7e_2020/ch03_References.md"]
+    assert [d["file"] for d in data["references_with_text"]] == ["Book_7e_2020/ch04_Reading.md"]
+    assert data["references_with_text"][0]["chars"] >= 3000
+
+
 def test_signature_change_requires_rebuild(env, monkeypatch):
     corpus, db, base = env
     assert V.main(base) == 0
