@@ -76,7 +76,7 @@ def _get_graph():
 # --- Config (resolved from environment / .env via config.py) ---
 from config import (
     VAULT_PATH, NO_VAULT_MESSAGE, CLAUDE_CMD, OLLAMA_VAULT_MODEL,
-    API_HOST, API_PORT, SEARCH_LOG_PATH, TEXTBOOK_PATH,
+    API_HOST, API_PORT, SEARCH_LOG_PATH, TEXTBOOK_PATH, DB_PATH, DATA_DIR,
     SOURCE_BOOST_PATH, ASSISTANT_PERSONA, ASSISTANT_LANGUAGE,
     VAULT_RETRIEVAL, CHAT_VAULT_SECTIONS_PER_NOTE,
 )
@@ -710,12 +710,64 @@ class ReindexRequest(BaseModel):
     file: str  # Relative path within vault, e.g. "Reference/Some note.md"
 
 
+# Newest child-output files kept under DATA_DIR/reindex_logs.
+REINDEX_LOGS_KEPT = 20
+
+
+def _reindex_command() -> list[str]:
+    """The incremental indexer run that writes into the database searches read."""
+    cmd = [sys.executable, str(Path(__file__).parent / "vault_indexer.py"), "--incremental"]
+    # A v3-profile database (the folder the indexer itself checks for) only
+    # takes --profile v3 --db; without them the child refuses and exits.
+    if (DB_PATH / "_vault_state").is_dir():
+        cmd += ["--profile", "v3", "--db", str(DB_PATH)]
+    return cmd
+
+
+def _start_vault_reindex(note_name: str) -> None:
+    """Start the indexer detached, its output in a file, and watch how it ends."""
+    log_dir = DATA_DIR / "reindex_logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10**9:09d}"
+    log_path = log_dir / f"{stamp}.log"
+    # One file per run, not a pipe: the child must survive a server restart, and
+    # two runs must not overwrite each other. UTF-8 so a note name outside the
+    # console code page cannot crash the child while it reports.
+    kwargs = {"stderr": subprocess.STDOUT,
+              "env": dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")}
+    if hasattr(subprocess, "CREATE_NO_WINDOW"):  # Windows only
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    with open(log_path, "wb") as log:
+        proc = subprocess.Popen(_reindex_command(), stdout=log, **kwargs)
+    for old in sorted(log_dir.glob("*.log"))[:-REINDEX_LOGS_KEPT]:
+        try:
+            old.unlink()
+        except OSError:  # still open in a running child
+            pass
+    threading.Thread(target=_watch_reindex, args=(proc, note_name, log_path),
+                     name="reindex-watch", daemon=True).start()
+
+
+def _watch_reindex(proc, note_name: str, log_path: Path) -> None:
+    code = proc.wait()
+    try:
+        # Also written to the file: a server without a console has no other log.
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(f"\n[api] indexer exited with code {code}\n")
+        tail = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+    except OSError:
+        tail = ""
+    if code != 0:
+        logger.error(f"[reindex] {note_name}: indexer exited with code {code}; the index "
+                     f"may not be updated. Output: {log_path}\n{tail}")
+    elif "dropped chunks" in tail:
+        logger.warning(f"[reindex] {note_name}: the indexer dropped chunks. "
+                       f"Output: {log_path}\n{tail}")
+
+
 @app.post("/api/reindex")
 def reindex_note(req: ReindexRequest):
     """Re-index a single note in LanceDB."""
-    import logging
-    logger = logging.getLogger("vault-search")
-
     if VAULT_PATH is None:
         return _no_vault()
     rel_path = req.file.replace("\\", "/")
@@ -739,14 +791,16 @@ def reindex_note(req: ReindexRequest):
     # v2 incremental indexer instead — it finds this note by hash. Detached,
     # because embedding needs the model loaded and that is too slow to block on.
     if vault_v2_active():
-        script = str(Path(__file__).parent / "vault_indexer.py")
-        kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-        if hasattr(subprocess, "CREATE_NO_WINDOW"):  # Windows only
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        subprocess.Popen([sys.executable, script, "--incremental"], **kwargs)
-        logger.info(f"[reindex] {note_name}: queued v2 incremental reindex")
+        try:
+            _start_vault_reindex(note_name)
+        except OSError as e:
+            logger.error(f"[reindex] {note_name}: could not start the indexer: {e}")
+            return JSONResponse(status_code=500,
+                                content={"error": f"Could not start the indexer: {e}"})
+        logger.info(f"[reindex] {note_name}: started incremental reindex")
         return {"status": "queued", "note": note_name,
-                "detail": "v2 incremental indexer launched; changes visible shortly"}
+                "detail": "incremental indexer started, not finished: the note is not yet "
+                          "confirmed searchable (output in reindex_logs in the data directory)"}
 
     tags = meta.get("tags", [])
     if isinstance(tags, str):

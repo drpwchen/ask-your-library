@@ -11,6 +11,15 @@ so it deliberately does not track these tags.
 ## [Unreleased]
 
 ### Fixed
+- **Re-index current note did nothing on a `v3`-profile index, and still answered `queued`.**
+  With the parent-child index on, `/api/reindex` starts `vault_indexer.py --incremental`;
+  it did not pass `--profile v3 --db`, so on a v3 database the indexer refused and exited
+  while its output was thrown away. The server now passes both when the database it searches
+  holds a v3 vault index. The indexer's output goes to `reindex_logs/` in the data directory
+  (the newest 20 runs are kept), a non-zero exit or dropped chunks are logged by the server,
+  an indexer that cannot be started answers 500, and the `queued` answer now says the note
+  is not yet confirmed searchable. Restart the API server to pick this up; notes edited since
+  they were last indexed are caught by the next incremental run.
 - **`textbook_indexer.py --audit` (and so `corpus.py add`) exited 1 on any corpus with
   reference-list chapters.** The indexer writes no rows for them on purpose, but the audit
   reported each one as missing, which buried real gaps. A file without rows is now run
