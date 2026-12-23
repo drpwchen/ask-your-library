@@ -49,6 +49,7 @@ const I18N = {
     notIndexed: "Note not indexed — press 🔄 to index",
     indexing: (name) => `Indexing: ${name}…`,
     indexed: (note, chunks) => `Indexed: ${note} (${chunks} chunks)`,
+    indexQueued: "Update started; the note will be searchable a bit later",
     indexFailed: (e) => `Index failed: ${e}`,
     previewTitle: "👁 Context preview",
     activePage: (type) => `📄 Active page (${type})`,
@@ -125,6 +126,7 @@ const I18N = {
     notIndexed: "筆記尚未索引 — 按 🔄 索引",
     indexing: (name) => `索引中：${name}...`,
     indexed: (note, chunks) => `已索引：${note} (${chunks} chunks)`,
+    indexQueued: "已開始更新，稍後才搜得到",
     indexFailed: (e) => `索引失敗：${e}`,
     previewTitle: "👁 上下文預覽",
     activePage: (type) => `📄 開啟頁面 (${type})`,
@@ -802,6 +804,12 @@ class VaultContextView extends ItemView {
         body: JSON.stringify({ file: file.path }),
       });
       const data = response.json;
+      if (data.status === "queued") {
+        // The indexer is still running: no chunk count yet, and re-querying now
+        // would only replace this message with the old results' label.
+        this.updateStatus(t("indexQueued"), "done");
+        return;
+      }
       this.updateStatus(t("indexed", data.note, data.chunks), "done");
       // Refresh results after reindex
       setTimeout(() => this.fetchAndRender(), 300);
@@ -2058,5 +2066,5 @@ class VaultSearchPlugin extends Plugin {
 module.exports = VaultSearchPlugin;
 // For plugin/tests (Obsidian only reads the default export).
 module.exports._internals = {
-  groupResults, pickerRows, sourceBadge, VaultSearchView, VaultContextView, VaultChatView,
+  groupResults, pickerRows, sourceBadge, I18N, VaultSearchView, VaultContextView, VaultChatView,
 };

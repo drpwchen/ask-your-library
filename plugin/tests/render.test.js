@@ -142,3 +142,52 @@ test("chat context picker lists the full-text hit, unticked, with its badge", as
   const ftsRow = rows.find((r) => r.find("vault-chat-picker-name")[0].text === "Dantrolene dosing");
   assert.equal(ftsRow.find("vault-search-badge")[0].text, "full text");
 });
+
+// --- "Re-index current note" status line ----------------------------------------
+async function reindexWith(reply) {
+  const view = Object.create(I.VaultContextView.prototype);
+  view.app = { workspace: { getActiveFile: () => ({ path: "a/Close.md", basename: "Close" }) } };
+  view.plugin = { settings: { apiUrl: "http://x", apiKey: "" } };
+  view.reindexBtn = { disabled: false };
+  const status = [];
+  view.updateStatus = (text, state = "done") => status.push([text, state]);
+  let refreshes = 0;
+  view.fetchAndRender = () => { refreshes += 1; };
+  const { requestUrl } = obsidianStub;
+  const { setTimeout: realSetTimeout } = globalThis;
+  obsidianStub.requestUrl = reply;
+  globalThis.setTimeout = (fn) => fn();
+  try {
+    // main.js destructures requestUrl when it loads, so load it again with this reply.
+    const View = loadMain().VaultContextView;
+    await View.prototype.reindexCurrentNote.call(view);
+  } finally {
+    obsidianStub.requestUrl = requestUrl;
+    globalThis.setTimeout = realSetTimeout;
+  }
+  return { last: status.at(-1), refreshes, disabled: view.reindexBtn.disabled };
+}
+
+test("re-index answered queued: says it has started, no chunk count, message stays", async () => {
+  const out = await reindexWith(async () => ({ json: { status: "queued", note: "Close" } }));
+  assert.deepEqual(out, {
+    last: ["Update started; the note will be searchable a bit later", "done"],
+    refreshes: 0,
+    disabled: false,
+  });
+  assert.equal(I.I18N["zh-TW"].indexQueued, "已開始更新，稍後才搜得到");
+});
+
+test("re-index answered ok: reports the chunk count and refreshes, as before", async () => {
+  const out = await reindexWith(async () => ({ json: { status: "ok", note: "Close", chunks: 3 } }));
+  assert.deepEqual(out, { last: ["Indexed: Close (3 chunks)", "done"], refreshes: 1, disabled: false });
+});
+
+test("re-index failed: the error is shown", async () => {
+  const out = await reindexWith(async () => { throw new Error("Request failed, status 500"); });
+  assert.deepEqual(out, {
+    last: ["Index failed: Request failed, status 500", "error"],
+    refreshes: 0,
+    disabled: false,
+  });
+});

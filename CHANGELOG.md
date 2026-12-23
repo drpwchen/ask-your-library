@@ -5,12 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Versions before 2.6.0 were not tagged. `plugin/manifest.json` carries the Obsidian
-plugin's own version (2.6.0) and moves only when something inside `plugin/` changes,
+plugin's own version (2.6.1) and moves only when something inside `plugin/` changes,
 so it deliberately does not track these tags.
 
 ## [Unreleased]
 
 ### Fixed
+- **Obsidian plugin (2.6.1): a re-index that had only started was shown as done.** When the
+  server answers `queued`, the Related Notes panel showed "Indexed" with `undefined` chunks.
+  It now says the update has started and the note will be searchable a bit later, and leaves
+  that message up instead of re-querying at once. Copy the new `plugin/` files into the vault
+  and reload the plugin to pick this up.
 - **Re-index current note did nothing on a `v3`-profile index, and still answered `queued`.**
   With the parent-child index on, `/api/reindex` starts `vault_indexer.py --incremental`;
   it did not pass `--profile v3 --db`, so on a v3 database the indexer refused and exited
