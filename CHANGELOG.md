@@ -8,9 +8,17 @@ Versions before 2.6.0 were not tagged. `plugin/manifest.json` carries the Obsidi
 plugin's own version (2.6.1) and moves only when something inside `plugin/` changes,
 so it deliberately does not track these tags.
 
-## [Unreleased]
+## [3.6.1] — 2026-12-27 — New installs can build the parent-child index again
 
 ### Fixed
+- **A new install could not build a parent-child index (tokenizers 1.0).** `requirements.txt`
+  had no upper limit, so `pip` installed tokenizers 1.0, which no longer has the
+  `Tokenizer.encode` the indexers call (`'tokenizers.Tokenizer' object has no attribute
+  'encode'`). `vault_indexer.py` printed `[SKIP] chunk error` for each note and still exited 0,
+  with nothing indexed; `corpus.py add` stopped with a traceback. `indexer.py` does not use the
+  tokenizer and was not affected. The requirement is now `tokenizers>=0.19,<1`. If you are
+  already hit, run this inside the venv that runs the server, then run the same indexing command
+  again (and restart a running API or MCP server): `pip install "tokenizers>=0.19,<1"`
 - **Obsidian plugin (2.6.1): a re-index that had only started was shown as done.** When the
   server answers `queued`, the Related Notes panel showed "Indexed" with `undefined` chunks.
   It now says the update has started and the note will be searchable a bit later, and leaves

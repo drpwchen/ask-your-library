@@ -13,7 +13,8 @@ python-dotenv>=1.0
 # Optional: textbook/secondary-corpus indexing (parent-child chunking)
 #   needs the Qwen3 tokenizer. `tokenizers` alone, NOT transformers: transformers
 #   imports torch, which costs ~370 MB of resident memory for pure Rust tokenizing.
-tokenizers>=0.19
+#   Below 1.0: tokenizers 1.0 removed Tokenizer.encode/decode, which the indexers call.
+tokenizers>=0.19,<1
 huggingface-hub>=0.23   # resolves the tokenizer.json from the local HF cache
 
 # Optional: knowledge-graph entity extraction (Phase B NER)

@@ -29,6 +29,9 @@ jobs:
       - name: File selection tests
         run: python server/tests/test_file_selection.py
 
+      - name: Requirements pins
+        run: python server/tests/test_requirements_pins.py
+
       # Eval harness metrics/parsers and the scope rules are stdlib-only too.
       - name: Eval harness tests
         run: python eval/tests/test_eval_metrics.py
